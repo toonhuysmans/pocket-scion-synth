@@ -84,6 +84,12 @@ jobs:
           npm run build --prefix "$RUNNER_TEMP/editor-v2.4.0/editor"
           mkdir -p "$RUNNER_TEMP/pages/v2.4.0"
           cp -R "$RUNNER_TEMP/editor-v2.4.0/editor/dist/." "$RUNNER_TEMP/pages/v2.4.0/"
+
+          git worktree add "$RUNNER_TEMP/editor-vonck-waves" origin/vonck-waves
+          npm ci --prefix "$RUNNER_TEMP/editor-vonck-waves/editor"
+          npm run build --prefix "$RUNNER_TEMP/editor-vonck-waves/editor"
+          mkdir -p "$RUNNER_TEMP/pages/vonck-waves"
+          cp -R "$RUNNER_TEMP/editor-vonck-waves/editor/dist/." "$RUNNER_TEMP/pages/vonck-waves/"
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/multi-timbral'
         with:
