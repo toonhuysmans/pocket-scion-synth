@@ -79,7 +79,8 @@ phrase storage length. Older firmware ends the response after flash capacity.
 ## Address spaces
 
 Scopes are patch `0`, bank `1`, global `2`, read-only live sensor `3`,
-read-only compiled factory patch `4`, and read-only compiled factory bank `5`.
+read-only compiled factory patch `4`, read-only compiled factory bank `5`,
+and Vonck Waves performance macro `6`.
 Factory scopes return the firmware defaults without applying any overrides stored in
 flash. They are intended for archival/export tools and reject set, commit, revert,
 and restore commands.
@@ -119,6 +120,11 @@ and restore commands.
   the resulting persistent `0` or `1` state.
 - Sensor parameters 0–3 are pressure, expression, transient, and bipolar pitch
   motion mapped to 0–1000.
+- Macro scope targets the active Vonck Waves instrument (0–31); parameters
+  0–3 are its four performance macros. Values use signed 14-bit encoding:
+  −127…−1 are transmitted as `0x4000 + value`, while 0…255 are transmitted
+  directly. The authored range is 0…127, with underdrive below it and
+  overdrive above it.
 
 Editors should prefer command `08` while the sensor monitor is visible. A
 bounded request/response loop around 20 Hz is fast enough for fluid meters and

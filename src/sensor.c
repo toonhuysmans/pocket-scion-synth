@@ -26,7 +26,39 @@ static bool have_last_timestamp;
 static bool window_ready;
 #if PICO_RP2350
 static uint32_t simulated_next_window_us;
-static uint32_t simulated_phase;
+static uint32_t simulated_rng;
+static uint16_t simulated_pressure_hold;
+static uint16_t simulated_texture_hold;
+static uint16_t simulated_phase_a;
+static uint16_t simulated_phase_b;
+static uint16_t simulated_phase_c;
+static int32_t simulated_pressure_q8;
+static int32_t simulated_pressure_target_q8;
+static int32_t simulated_texture_q8;
+static int32_t simulated_texture_target_q8;
+static int32_t simulated_gesture_q8;
+
+static uint32_t simulated_random(void) {
+    uint32_t value = simulated_rng;
+    value ^= value << 13u;
+    value ^= value >> 17u;
+    value ^= value << 5u;
+    simulated_rng = value;
+    return value;
+}
+
+static int32_t simulated_triangle(uint16_t phase, uint16_t period) {
+    uint32_t position = phase;
+    uint32_t half = period / 2u;
+    uint32_t rising = position < half ? position : period - position;
+    return (int32_t)(rising * 254u / half) - 127;
+}
+
+static int32_t simulated_clamp(int32_t value, int32_t low, int32_t high) {
+    if (value < low) return low;
+    if (value > high) return high;
+    return value;
+}
 #endif
 
 #if !PICO_RP2350
@@ -53,7 +85,17 @@ void sensor_init(void) {
     // below so the generative engine, voice, MIDI, and editor can be used
     // without a disconnected-input timeout.
     simulated_next_window_us = time_us_32();
-    simulated_phase = 0u;
+    simulated_rng = 0x6d2b79f5u;
+    simulated_pressure_hold = 1u;
+    simulated_texture_hold = 1u;
+    simulated_phase_a = 0u;
+    simulated_phase_b = 137u;
+    simulated_phase_c = 419u;
+    simulated_pressure_q8 = 50 << 8;
+    simulated_pressure_target_q8 = 50 << 8;
+    simulated_texture_q8 = 38 << 8;
+    simulated_texture_target_q8 = 38 << 8;
+    simulated_gesture_q8 = 0;
 #else
     gpio_init(PIN_SENSOR);
     gpio_set_dir(PIN_SENSOR, GPIO_IN);
@@ -130,16 +172,65 @@ bool sensor_take_window(sensor_stats_t *out, float sensitivity) {
     if ((int32_t)(now - simulated_next_window_us) < 0) return false;
     simulated_next_window_us = now + 20000u;
 
-    // Ten intervals with a slow pressure sweep and a small alternating
-    // expression component. Values stay in the normal sensor range while
-    // producing useful pressure, modulation, transient, and bend motion.
-    uint32_t simulated[MAX_WINDOW_SIZE];
-    const uint32_t sweep = (simulated_phase % 64u) * 900u;
-    for (unsigned index = 0u; index < configured_window_size; ++index) {
-        const uint32_t alternating = (index & 1u) != 0u ? 700u : 0u;
-        simulated[index] = 18000u - sweep + alternating;
+    // The standalone unit has no physical plant input. Model one as bounded,
+    // independently wandering pressure and texture, three incommensurate slow
+    // cycles, and occasional gestures. The xorshift state prevents a short
+    // audible loop while the target smoothing keeps motion organic.
+    if (--simulated_pressure_hold == 0u) {
+        simulated_pressure_target_q8 =
+            (int32_t)(10u + simulated_random() % 108u) << 8;
+        simulated_pressure_hold =
+            (uint16_t)(55u + simulated_random() % 240u);
     }
-    simulated_phase = (simulated_phase + 1u) % 128u;
+    if (--simulated_texture_hold == 0u) {
+        simulated_texture_target_q8 =
+            (int32_t)(10u + simulated_random() % 96u) << 8;
+        simulated_texture_hold =
+            (uint16_t)(35u + simulated_random() % 190u);
+    }
+    simulated_pressure_q8 +=
+        (simulated_pressure_target_q8 - simulated_pressure_q8) / 37;
+    simulated_texture_q8 +=
+        (simulated_texture_target_q8 - simulated_texture_q8) / 29;
+
+    simulated_phase_a = (uint16_t)((simulated_phase_a + 1u) % 257u);
+    simulated_phase_b = (uint16_t)((simulated_phase_b + 1u) % 509u);
+    simulated_phase_c = (uint16_t)((simulated_phase_c + 1u) % 887u);
+    int32_t slow_motion =
+        simulated_triangle(simulated_phase_a, 257u) * 9 +
+        simulated_triangle(simulated_phase_b, 509u) * 6 +
+        simulated_triangle(simulated_phase_c, 887u) * 4;
+
+    // Roughly once every 8–30 seconds, introduce a pressure impulse. Its
+    // exponential tail creates a natural transient and recovery rather than
+    // another fixed-period LFO.
+    if (simulated_gesture_q8 == 0 &&
+        (simulated_random() & 1023u) < 2u) {
+        int32_t amount = (int32_t)(24u + simulated_random() % 52u) << 8;
+        simulated_gesture_q8 =
+            (simulated_random() & 1u) != 0u ? amount : -amount / 2;
+    }
+    int32_t gesture = simulated_gesture_q8;
+    simulated_gesture_q8 = simulated_gesture_q8 * 31 / 32;
+    if (simulated_gesture_q8 > -16 && simulated_gesture_q8 < 16)
+        simulated_gesture_q8 = 0;
+
+    int32_t pressure = (simulated_pressure_q8 + gesture) >> 8;
+    pressure += slow_motion / 127;
+    pressure = simulated_clamp(pressure, 0, 127);
+    int32_t texture = simulated_clamp(simulated_texture_q8 >> 8, 4, 127);
+
+    uint32_t simulated[MAX_WINDOW_SIZE];
+    const int32_t mean = 62500 - pressure * 205;
+    for (unsigned index = 0u; index < configured_window_size; ++index) {
+        int32_t random =
+            (int32_t)(simulated_random() & 255u) - 128;
+        int32_t alternating = (index & 1u) != 0u ? texture * 5 :
+                                                        -texture * 5;
+        int32_t interval = mean + alternating + random * texture / 5;
+        interval = simulated_clamp(interval, 16000, 68000);
+        simulated[index] = (uint32_t)interval;
+    }
     sensor_analyze_intervals(simulated, configured_window_size,
                              sensitivity, out);
     return true;

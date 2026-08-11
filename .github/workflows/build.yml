@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - multi-timbral
+      - vonck-waves
   pull_request:
 
 jobs:
@@ -37,6 +38,13 @@ jobs:
             -o "$RUNNER_TEMP/test_editor_protocol"
           "$RUNNER_TEMP/test_editor_protocol"
 
+      - name: Test Vonck instrument catalogue
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc \
+            src/vonck.c tests/test_vonck.c \
+            -o "$RUNNER_TEMP/test_vonck"
+          "$RUNNER_TEMP/test_vonck"
+
       - name: Build UF2
         env:
           PICO_SDK_PATH: ${{ runner.temp }}/pico-sdk
@@ -47,8 +55,8 @@ jobs:
       - name: Upload UF2
         uses: actions/upload-artifact@v7
         with:
-          name: pocket-scion-synth-uf2
-          path: build/pocket_scion_synth.uf2
+          name: firmware-uf2
+          path: build/*.uf2
 
   editor:
     runs-on: ubuntu-latest
@@ -84,13 +92,37 @@ jobs:
           npm run build --prefix "$RUNNER_TEMP/editor-v2.4.0/editor"
           mkdir -p "$RUNNER_TEMP/pages/v2.4.0"
           cp -R "$RUNNER_TEMP/editor-v2.4.0/editor/dist/." "$RUNNER_TEMP/pages/v2.4.0/"
+      - name: Assemble root editor plus Vonck Waves
+        if: github.event_name == 'push' && github.ref == 'refs/heads/vonck-waves'
+        run: |
+          mkdir -p "$RUNNER_TEMP/pages/vonck-waves"
+          cp -R editor/dist/. "$RUNNER_TEMP/pages/vonck-waves/"
+
+          git worktree add "$RUNNER_TEMP/editor-current" origin/multi-timbral
+          npm ci --prefix "$RUNNER_TEMP/editor-current/editor"
+          npm run build --prefix "$RUNNER_TEMP/editor-current/editor"
+          cp -R "$RUNNER_TEMP/editor-current/editor/dist/." "$RUNNER_TEMP/pages/"
+
+          git worktree add "$RUNNER_TEMP/editor-v2.5.0" v2.5.0
+          npm ci --prefix "$RUNNER_TEMP/editor-v2.5.0/editor"
+          npm run build --prefix "$RUNNER_TEMP/editor-v2.5.0/editor"
+          mkdir -p "$RUNNER_TEMP/pages/v2.5.0"
+          cp -R "$RUNNER_TEMP/editor-v2.5.0/editor/dist/." "$RUNNER_TEMP/pages/v2.5.0/"
+
+          git worktree add "$RUNNER_TEMP/editor-v2.4.0" multi-tibral
+          npm ci --prefix "$RUNNER_TEMP/editor-v2.4.0/editor"
+          npm run build --prefix "$RUNNER_TEMP/editor-v2.4.0/editor"
+          mkdir -p "$RUNNER_TEMP/pages/v2.4.0"
+          cp -R "$RUNNER_TEMP/editor-v2.4.0/editor/dist/." "$RUNNER_TEMP/pages/v2.4.0/"
+
+          cp editor/dist/versions/index.html "$RUNNER_TEMP/pages/versions/index.html"
       - uses: actions/upload-pages-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/multi-timbral'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/multi-timbral' || github.ref == 'refs/heads/vonck-waves')
         with:
           path: ${{ runner.temp }}/pages
 
   deploy-editor:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/multi-timbral'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/multi-timbral' || github.ref == 'refs/heads/vonck-waves')
     needs: editor
     runs-on: ubuntu-latest
     permissions:

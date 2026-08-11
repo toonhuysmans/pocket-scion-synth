@@ -1,4 +1,27 @@
-# Pocket SCION Synth
+# Vonck Waves Synthesizer
+
+This `vonck-waves` branch is a new standalone Pico 2 instrument for a Pico
+Omnibus with Pimoroni Audio Pack and Display Pack. It keeps the live
+bass/percussion, pad, lead, shared-effects and optional SAM architecture, but
+replaces banks and patches with 32 thematic instruments and four carefully
+named performance macros per instrument.
+
+See [the Vonck Waves design and control guide](docs/vonck-waves.md). The
+browser Performance/Designer editor is hosted under
+[`/vonck-waves/`](https://toonhuysmans.github.io/pocket-scion-synth/vonck-waves/)
+so the existing Pocket SCION editor remains available at the site root.
+
+The Pico Display Pack and its four buttons are rotated 180 degrees in firmware
+to match the intended physical assembly.
+
+The current ready-to-flash Pico 2 build is
+[`releases/vonck_waves_synthesizer_v1.0.0.uf2`](releases/vonck_waves_synthesizer_v1.0.0.uf2).
+Its SHA-256 is
+`ede194c8f0e941562a7235614fa0a78e82716ab50d9ab4db3cbfed5ccd7ed8f2`.
+
+---
+
+# Pocket SCION Synth history
 
 This `pico2-sam` development branch targets a Pico 2/RP2350 hardware port. See
 [`docs/pico2.md`](docs/pico2.md) before flashing: its UF2 is not compatible with

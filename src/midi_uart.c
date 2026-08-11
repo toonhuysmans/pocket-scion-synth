@@ -24,6 +24,8 @@ static uint8_t queue_write;
 static void (*sysex_byte_handler)(uint8_t byte);
 static void (*note_input_handler)(uint8_t note, bool pressed);
 static void (*chord_reset_input_handler)(bool clear_latch);
+static void (*control_input_handler)(uint8_t control, uint8_t value);
+static void (*program_input_handler)(uint8_t program);
 static uint8_t sysex_tx[96];
 static uint16_t sysex_tx_length;
 static uint16_t sysex_tx_position;
@@ -78,9 +80,16 @@ void midi_service(void) {
                    note_input_handler != NULL) {
             const bool pressed = cin == 0x09u && packet[3] != 0u;
             note_input_handler((uint8_t)(packet[2] & 0x7fu), pressed);
-        } else if (cin == 0x0bu && chord_reset_input_handler != NULL &&
-                   (packet[2] == 120u || packet[2] == 123u)) {
-            chord_reset_input_handler(packet[2] == 120u);
+        } else if (cin == 0x0bu) {
+            if (chord_reset_input_handler != NULL &&
+                (packet[2] == 120u || packet[2] == 123u)) {
+                chord_reset_input_handler(packet[2] == 120u);
+            } else if (control_input_handler != NULL) {
+                control_input_handler((uint8_t)(packet[2] & 0x7fu),
+                                      (uint8_t)(packet[3] & 0x7fu));
+            }
+        } else if (cin == 0x0cu && program_input_handler != NULL) {
+            program_input_handler((uint8_t)(packet[2] & 0x7fu));
         }
     }
 
@@ -141,6 +150,14 @@ void midi_set_note_input_handler(void (*handler)(uint8_t note, bool pressed)) {
 
 void midi_set_chord_reset_input_handler(void (*handler)(bool clear_latch)) {
     chord_reset_input_handler = handler;
+}
+
+void midi_set_control_input_handler(void (*handler)(uint8_t, uint8_t)) {
+    control_input_handler = handler;
+}
+
+void midi_set_program_input_handler(void (*handler)(uint8_t)) {
+    program_input_handler = handler;
 }
 
 bool midi_usb_mounted(void) {

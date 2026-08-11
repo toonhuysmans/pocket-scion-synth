@@ -1,7 +1,7 @@
 {
-  "name": "Alternative Synth Firmware Editor — Pocket SCION",
-  "short_name": "Alternative Editor",
-  "description": "Edit and save patches for the alternative Pocket SCION synthesis firmware over USB MIDI.",
+  "name": "Vonck Waves Synthesizer",
+  "short_name": "Vonck Waves",
+  "description": "Explore and design macro instruments for the Vonck Waves Pico 2 synthesizer.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0c0f0c",

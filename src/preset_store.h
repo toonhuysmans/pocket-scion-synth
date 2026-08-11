@@ -17,7 +17,8 @@ enum {
     PRESET_STORE_SPEECH_PATCH_BASE = 273,
     PRESET_STORE_SPEECH_EXTENSION_A_BASE = 529,
     PRESET_STORE_SPEECH_EXTENSION_B_BASE = 785,
-    PRESET_STORE_KEY_COUNT = 1041,
+    PRESET_STORE_VONCK_MACRO_BASE = 1041,
+    PRESET_STORE_KEY_COUNT = 1073,
 };
 
 // Preserve every v2.4 key while placing the upper 128 patches and eight banks
@@ -49,6 +50,12 @@ static inline uint16_t preset_store_speech_extension_key(uint16_t patch_id,
         ? PRESET_STORE_SPEECH_EXTENSION_A_BASE
         : PRESET_STORE_SPEECH_EXTENSION_B_BASE;
     return (uint16_t)(base + patch_id);
+}
+
+static inline uint16_t preset_store_vonck_macro_key(uint8_t instrument) {
+    return instrument < 32u
+        ? (uint16_t)(PRESET_STORE_VONCK_MACRO_BASE + instrument)
+        : UINT16_MAX;
 }
 
 bool preset_store_init(void);

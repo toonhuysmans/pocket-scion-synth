@@ -35,6 +35,7 @@ describe("Pocket SCION SysEx codec", () => {
     expect(decodeProgramChange(Uint8Array.from([0xc2, 8]))).toBe(8);
     expect(valueBytes(200)).toEqual([72, 1]);
     expect(valueBytes(255)).toEqual([127, 1]);
+    expect(valueBytes(-127)).toEqual([1, 127]);
   });
 });
 

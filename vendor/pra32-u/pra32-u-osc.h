@@ -16,6 +16,7 @@ class PRA32_U_Osc {
   static const uint8_t WAVEFORM_SINE          = 3;
   static const uint8_t WAVEFORM_1_PULSE       = 4;
   static const uint8_t WAVEFORM_2_NOISE       = 5;
+  static const uint8_t WAVEFORM_WAVETABLE     = 6;
 
   int32_t        m_portamento_coef[4];
   int16_t        m_pitch_eg_amt[2];
@@ -57,6 +58,7 @@ class PRA32_U_Osc {
   int16_t        m_mix_table[OSC_MIX_TABLE_LENGTH];
   int8_t         m_shape_eg_amt;
   int8_t         m_shape_lfo_amt;
+  const int16_t* m_custom_wave_frames;
 
 public:
   PRA32_U_Osc()
@@ -100,6 +102,7 @@ public:
   , m_mix_table()
   , m_shape_eg_amt()
   , m_shape_lfo_amt()
+  , m_custom_wave_frames(nullptr)
   {
     m_portamento_coef[0] = 0;
     m_portamento_coef[1] = 0;
@@ -211,12 +214,17 @@ public:
     index = index - 5;
     index = (index < 0) * index + 5;
 
-    m_waveform[N] = waveform_tables[N][index];
+    m_waveform[N] = controller_value >= 120u
+      ? WAVEFORM_WAVETABLE : waveform_tables[N][index];
 #if 1
     if (controller_value < 6) {
       m_waveform[N] = waveform_tables[N][controller_value];
     }
 #endif
+  }
+
+  INLINE void set_custom_wave_frames(const int16_t* frames) {
+    m_custom_wave_frames = frames;
   }
 
   INLINE void set_osc1_shape_control(uint8_t controller_value) {
@@ -451,6 +459,23 @@ private:
     return level;
   }
 
+  INLINE int16_t get_custom_wave_level(uint32_t phase,
+                                       uint8_t frame_control) {
+    if (m_custom_wave_frames == nullptr) return 0;
+    uint16_t position=(uint16_t)(frame_control*15u);
+    uint8_t frame=(uint8_t)(position>>7u);
+    uint8_t blend=(uint8_t)(position&127u);
+    if(frame>15u)frame=15u;
+    uint8_t next_frame=frame<15u?(uint8_t)(frame+1u):frame;
+    uint8_t index=(uint8_t)(phase>>16u);
+    uint8_t fraction=(uint8_t)(phase>>8u);
+    const int16_t *a=&m_custom_wave_frames[(unsigned)frame*257u];
+    const int16_t *b=&m_custom_wave_frames[(unsigned)next_frame*257u];
+    int32_t av=a[index]+(((int32_t)a[index+1u]-a[index])*fraction>>8u);
+    int32_t bv=b[index]+(((int32_t)b[index+1u]-b[index])*fraction>>8u);
+    return (int16_t)(av+((bv-av)*blend>>7u));
+  }
+
   template <uint8_t N>
   INLINE int32_t process_osc(int16_t noise_int15) {
     int32_t result = 0;
@@ -466,7 +491,11 @@ private:
     m_wave_table[N + 12] = reinterpret_cast<const int16_t*>((reinterpret_cast<const uintptr_t>(m_wave_table[N + 12]) * (1 - new_period_osc1)));
     m_wave_table[N + 12] = reinterpret_cast<const int16_t*>( reinterpret_cast<const uint8_t*>( m_wave_table[N + 12]) +
                                                             (reinterpret_cast<const uintptr_t>(m_wave_table_temp[N + 8]) * new_period_osc1));
-    if (m_waveform[0] == WAVEFORM_SINE) {
+    if (m_waveform[0] == WAVEFORM_WAVETABLE) {
+      int32_t wave_0=get_custom_wave_level(m_phase[N],
+                                            m_osc1_morph_control_effective);
+      result += (wave_0 * osc1_gain * m_osc_gain_effective[N]) >> 10;
+    } else if (m_waveform[0] == WAVEFORM_SINE) {
       // For Sine Wave (wave_3)
 
       // phase_modulation_depth_candidate = max(m_osc1_shape_effective[N] - (128 << 8), 0)
@@ -515,7 +544,10 @@ private:
     m_wave_table[N + 4] = reinterpret_cast<const int16_t*>( reinterpret_cast<const uint8_t*>( m_wave_table[N + 4]) +
                                                            (reinterpret_cast<const uintptr_t>(m_wave_table_temp[N + 4]) * new_period_osc2));
     if (m_waveform[1] != WAVEFORM_2_NOISE) {
-      int16_t wave_2 = get_wave_level(m_wave_table[N + 4], m_phase[N + 4]);
+      int16_t wave_2 = m_waveform[1] == WAVEFORM_WAVETABLE
+        ? get_custom_wave_level(m_phase[N + 4],
+            m_osc1_shape_control_effective)
+        : get_wave_level(m_wave_table[N + 4], m_phase[N + 4]);
       result += (wave_2 * osc2_gain * m_osc_gain_effective[N]) >> 10;
     } else {
       // Noise (wave_2)
@@ -576,9 +608,13 @@ private:
     coarse = high_byte(pitch_temp);
     m_freq_base[N] = g_osc_freq_table[coarse - NOTE_NUMBER_MIN];
     if (N >= 4) {
-      m_wave_table_temp[N]     = get_wave_table(m_waveform[1], coarse);
+      m_wave_table_temp[N]     = get_wave_table(
+        m_waveform[1] == WAVEFORM_WAVETABLE ? WAVEFORM_SINE : m_waveform[1],
+        coarse);
     } else {
-      m_wave_table_temp[N]     = get_wave_table(m_waveform[0], coarse);
+      m_wave_table_temp[N]     = get_wave_table(
+        m_waveform[0] == WAVEFORM_WAVETABLE ? WAVEFORM_SINE : m_waveform[0],
+        coarse);
 
       // coarse_sub = max((coarse - 12), NOTE_NUMBER_MIN)
       volatile int32_t coarse_sub = (coarse - 12) - NOTE_NUMBER_MIN;

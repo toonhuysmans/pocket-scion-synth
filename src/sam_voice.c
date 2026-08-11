@@ -14,8 +14,11 @@
 #define SAM_TEXT_CAPACITY 256u
 #define SAM_SOURCE_RATE 22050u
 #define SAM_TARGET_RATE 48000u
-#define SAM_MAX_ACTIVE_FRAMES (SAM_TARGET_RATE * 60u)
-#define SAM_MAX_STALLED_FRAMES (SAM_TARGET_RATE * 5u)
+#define SAM_MAX_VOICE_SECONDS 12u
+#define SAM_MAX_SOURCE_SAMPLES (SAM_SOURCE_RATE * SAM_MAX_VOICE_SECONDS)
+#define SAM_MAX_ACTIVE_FRAMES (SAM_TARGET_RATE * SAM_MAX_VOICE_SECONDS)
+#define SAM_MAX_STALLED_FRAMES (SAM_TARGET_RATE * 2u)
+#define SAM_FADE_IN_FRAMES (SAM_TARGET_RATE / 50u)
 
 enum {
     VOICE_IDLE = 0u,
@@ -44,6 +47,7 @@ static uint32_t watchdog_playback_position;
 static uint32_t watchdog_voice_state;
 static uint32_t playback_position_q16;
 static uint32_t playback_step_q16;
+static uint32_t fade_in_frame;
 static uint8_t requested_speed;
 static uint8_t requested_pitch;
 static uint8_t requested_mouth;
@@ -61,6 +65,14 @@ void sam_voice_init(void) {
 static void stream_sample(int position, unsigned char sample) {
     if (position < 0) return;
     uint32_t absolute = (uint32_t)position;
+    // Some unusual letter/vowel combinations can make the vintage SAM
+    // renderer sustain a phoneme far beyond the requested phrase. Bound the
+    // producer as well as playback so a continuously progressing runaway
+    // cannot evade the stalled-output watchdog.
+    if (absolute >= SAM_MAX_SOURCE_SAMPLES) {
+        voice_cancelled = true;
+        return;
+    }
     while (absolute >= consumed_source_sample + SAM_BUFFER_CAPACITY - 8u) {
         if (voice_cancelled) return;
         tight_loop_contents();
@@ -99,6 +111,7 @@ bool sam_voice_request(const char *text,
     watchdog_voice_state = VOICE_REQUESTED;
     voice_cancelled = false;
     playback_position_q16 = 0u;
+    fade_in_frame = 0u;
     __dmb();
     voice_state = VOICE_REQUESTED;
     return true;
@@ -140,6 +153,12 @@ bool sam_voice_active(void) {
 
 int16_t sam_voice_next_sample(void) {
     const uint32_t state = voice_state;
+    if (voice_cancelled) {
+        if (state != VOICE_RENDERING && state != VOICE_REQUESTED) {
+            voice_state = VOICE_IDLE;
+        }
+        return 0;
+    }
     if (state != VOICE_IDLE) {
         ++active_target_frames;
         const uint32_t playback = playback_position_q16;
@@ -185,5 +204,13 @@ int16_t sam_voice_next_sample(void) {
         (((second - first) * (int32_t)fraction) >> 16u);
     playback_position_q16 += playback_step_q16;
     consumed_source_sample = playback_position_q16 >> 16u;
-    return (int16_t)((interpolated * (int32_t)requested_level) << 1u);
+    // Leave more headroom for the three synth lanes. This is a global 30%
+    // reduction, so saved and generated voice characters remain balanced.
+    int32_t output = (interpolated * (int32_t)requested_level * 7 / 10) << 1u;
+    if (fade_in_frame < SAM_FADE_IN_FRAMES) {
+        output = output * (int32_t)fade_in_frame /
+            (int32_t)SAM_FADE_IN_FRAMES;
+        ++fade_in_frame;
+    }
+    return (int16_t)output;
 }

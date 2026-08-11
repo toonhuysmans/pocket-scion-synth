@@ -1,4 +1,4 @@
-const CACHE = "pocket-scion-editor-v8";
+const CACHE = "vonck-waves-editor-v1";
 self.addEventListener("install", event => event.waitUntil(
   caches.open(CACHE)
     .then(cache => cache.addAll(["./", "./index.html", "./manifest.webmanifest", "./icon.svg"]))

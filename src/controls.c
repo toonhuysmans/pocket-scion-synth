@@ -34,13 +34,16 @@ typedef struct {
 
 static button_t buttons[BUTTON_COUNT] = {
 #if PICO_RP2350
-    { PIN_BUTTON_SENS_DOWN, false, false, 0, 0, false, false, 0,
-      CONTROL_PARAMETER_NEXT, CONTROL_NONE },
-    { PIN_BUTTON_SENS_UP, false, false, 0, 0, false, false, 0,
-      CONTROL_PARAMETER_PREVIOUS, CONTROL_NONE },
-    { PIN_BUTTON_MODE, false, false, 0, 0, false, false, 0,
-      CONTROL_PARAMETER_INCREASE, CONTROL_NONE },
+    // The complete instrument is mounted 180 degrees.  Reversing the physical
+    // A/B/X/Y pin order keeps the logical navigation aligned with the rotated
+    // display: A/B navigate and X/Y edit from the player's perspective.
     { PIN_BUTTON_ROOT_DOWN, false, false, 0, 0, false, false, 0,
+      CONTROL_PARAMETER_NEXT, CONTROL_NONE },
+    { PIN_BUTTON_MODE, false, false, 0, 0, false, false, 0,
+      CONTROL_PARAMETER_PREVIOUS, CONTROL_NONE },
+    { PIN_BUTTON_SENS_UP, false, false, 0, 0, false, false, 0,
+      CONTROL_PARAMETER_INCREASE, CONTROL_NONE },
+    { PIN_BUTTON_SENS_DOWN, false, false, 0, 0, false, false, 0,
       CONTROL_PARAMETER_DECREASE, CONTROL_NONE },
     { PIN_BUTTON_ROOT_UP, false, false, 0, 0, false, false, 0,
       CONTROL_NONE, CONTROL_NONE },

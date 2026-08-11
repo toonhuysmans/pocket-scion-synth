@@ -4,9 +4,9 @@
 #include "tusb.h"
 
 #if defined(PICO_RP2350) && PICO_RP2350
-#define USB_DEVICE_REVISION 0x0270
-#define USB_PRODUCT_NAME "Pocket SCION Pico 2 Synth"
-#define USB_SERIAL_NUMBER "PS-PICO2-172839"
+#define USB_DEVICE_REVISION 0x0100
+#define USB_PRODUCT_NAME "Vonck Waves Synthesizer"
+#define USB_SERIAL_NUMBER "VW-PICO2-0001"
 #else
 #define USB_DEVICE_REVISION 0x0220
 #define USB_PRODUCT_NAME "Pocket SCION Synth"
@@ -57,7 +57,7 @@ const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
 
 static const char *const strings[] = {
     (const char[]){0x09, 0x04},
-    "Instruo",
+    "Vonck",
     USB_PRODUCT_NAME,
     USB_SERIAL_NUMBER,
 };

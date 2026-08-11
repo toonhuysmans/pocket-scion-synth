@@ -1,17 +1,18 @@
 import "./style.css";
 import { PocketScionConnection, Command, Scope, valueBytes, type Capabilities } from "./protocol";
 import { sceneParameters, patchSharedParameters, bankParameters, globalParameters, voiceParameters, voicePresets, bankNames, midiNoteName, scalePresets, type Parameter } from "./parameters";
+import { instruments } from "./vonck";
 
-type Tab = "bass" | "pad" | "lead" | "voice" | "sequence" | "articulation" | "motion" | "bank" | "globals" | "sensor" | "visuals";
-interface PatchData { lanes: number[][]; shared: number[]; speech: number[]; phrases: string[] }
+type Tab = "performance" | "bass" | "pad" | "lead" | "voice" | "wavetable" | "sequence" | "articulation" | "motion" | "bank" | "globals" | "sensor" | "visuals";
+interface PatchData { lanes: number[][]; shared: number[]; speech: number[]; phrases: string[]; macros: number[] }
 interface EditorState extends PatchData { bank: number[]; globals: number[] }
 interface PatchFile extends PatchData { schema: "pocket-scion-patch"; version: 1 | 2 | 3 | 4 | 5; patchId: number }
 interface BankFile { schema: "pocket-scion-bank"; version: 1 | 2 | 3 | 4 | 5; bankIndex: number; settings: number[]; patches: PatchFile[] }
 
 const connection = new PocketScionConnection();
 let capabilities: Capabilities | undefined;
-let state: EditorState = { lanes: [[], [], []], shared: [], speech: [], phrases: [], bank: [], globals: [] };
-let activeTab: Tab = "bass";
+let state: EditorState = { lanes: [[], [], []], shared: [], speech: [], phrases: [], macros: [64,64,64,64], bank: [], globals: [] };
+let activeTab: Tab = "performance";
 let dirty = new Set<"patch" | "bank" | "globals">();
 let sensorTimer: number | undefined;
 let sensorSnapshotSupported: boolean | undefined;
@@ -42,12 +43,13 @@ function populateBanks(count = bankNames.length): void {
     bankSelect.add(new Option(`${index}. ${name}`, String(index))));
   bankSelect.value = String(Math.min(selected, Math.max(0, count - 1)));
 }
-populateBanks();
-Array.from({ length: 16 }, (_, index) => patchSelect.add(new Option(`Patch ${index + 1}`, String(index))));
+populateBanks(1);
+instruments.forEach((instrument,index)=>
+  patchSelect.add(new Option(`${index+1}. ${instrument.name}`,String(index))));
 
 const actions = ["reload", "save-patch", "save-bank", "save-globals", "export-patch", "export-bank", "import-file", "revert", "restore"];
 function enableActions(enabled: boolean): void { actions.forEach(id => (($(`#${id}`) as HTMLButtonElement).disabled = !enabled)); }
-function patchId(): number { return Number(bankSelect.value) * 16 + Number(patchSelect.value); }
+function patchId(): number { return Number(patchSelect.value); }
 function addressed(scope: number, target: number, tail: number[] = []): number[] {
   return [scope, ...connection.targetBytes(target), ...tail];
 }
@@ -64,7 +66,8 @@ function renderDirty(): void { $("#dirty").textContent = dirty.size ? `Unsaved: 
 
 async function requestValue(scope: number, target: number, lane: number, parameter: number): Promise<number> {
   const response = await connection.request(Command.Get, addressed(scope, target, [lane, parameter]));
-  return response[response.length - 2] | (response[response.length - 1] << 7);
+  const raw=response[response.length - 2] | (response[response.length - 1] << 7);
+  return scope===Scope.Macro&&(raw&0x2000)!==0?raw-0x4000:raw;
 }
 
 async function readPatch(id: number, generation?: number,
@@ -99,7 +102,10 @@ async function readPatch(id: number, generation?: number,
       if (generation !== undefined && generation !== loadGeneration) throw new LoadSuperseded();
     }
   }
-  return { lanes, shared, speech, phrases };
+  const macros:number[]=[];
+  for(let macro=0;macro<4;macro++)
+    macros[macro]=await requestValue(Scope.Macro,id,0,macro);
+  return { lanes, shared, speech, phrases, macros };
 }
 
 async function loadCurrent(target = patchId(), selectDevice = true): Promise<void> {
@@ -133,6 +139,93 @@ async function loadCurrent(target = patchId(), selectDevice = true): Promise<voi
   } catch (error) {
     if (!(error instanceof LoadSuperseded)) throw error;
   }
+}
+
+function renderPerformance():void{
+  editor.classList.remove("empty");
+  editor.replaceChildren();
+  const identity=instruments[patchId()]??instruments[0];
+  const hero=document.createElement("section");hero.className="instrument-hero";
+  const title=document.createElement("h2");title.textContent=identity.name;
+  const copy=document.createElement("p");
+  copy.textContent="Explore the character. Values 0–127 cover the designed range; descend toward −127 to underdrive it, or continue toward 255 to overdrive its synthesis, rhythm and visual motion.";
+  hero.style.setProperty("--instrument-colour",`rgb(${identity.palette.join(",")})`);
+  hero.append(title,copy);editor.append(hero);
+  const grid=document.createElement("div");grid.className="macro-grid";
+  identity.macros.forEach((macro,index)=>{
+    const card=document.createElement("label");card.className="macro-card";
+    const heading=document.createElement("strong");heading.textContent=macro.name;
+    const value=document.createElement("output");value.textContent=String(state.macros[index]??64);
+    const input=document.createElement("input");input.type="range";input.min="-127";input.max="255";
+    input.value=String(state.macros[index]??64);
+    const ends=document.createElement("span");ends.className="macro-ends";
+    ends.innerHTML=`<i>Underdrive</i><i>${macro.low}</i><i>${macro.high}</i><i>Overdrive</i>`;
+    card.classList.toggle("overdriven",(state.macros[index]??64)>127);
+    card.classList.toggle("underdriven",(state.macros[index]??64)<0);
+    input.addEventListener("input",()=>{
+      const next=Number(input.value);state.macros[index]=next;value.textContent=String(next);
+      card.classList.toggle("overdriven",next>127);
+      card.classList.toggle("underdriven",next<0);
+      markDirty("patch");
+      const key=`macro:${patchId()}:${index}`;
+      window.clearTimeout(sendTimers.get(key));
+      sendTimers.set(key,window.setTimeout(()=>void run(async()=>{
+        await connection.request(Command.Set,addressed(Scope.Macro,patchId(),
+          [0,index,...valueBytes(next)]));
+      },"Moving macro…"),25));
+    });
+    card.append(heading,value,input,ends);grid.append(card);
+  });
+  editor.append(grid);
+}
+
+function renderWavetable():void{
+  editor.classList.remove("empty");editor.replaceChildren();
+  const section=document.createElement("section");section.className="parameter-section";
+  const heading=document.createElement("h2");heading.textContent="Wavetable library";
+  const description=document.createElement("p");description.className="voice-help";
+  description.textContent="Both oscillators in every lane can use the active 16-frame table. Factory families occupy slots 1–16. The browser keeps 16 user slots and can stream one to the Pico 2 for immediate audition.";
+  const tools=document.createElement("div");tools.className="wavetable-tools";
+  const slotLabel=document.createElement("label");slotLabel.textContent="User slot";
+  const slot=document.createElement("select");
+  for(let index=0;index<16;index++)slot.add(new Option(`${index+17}. User ${index+1}`,String(index)));
+  slotLabel.append(slot);
+  const choose=document.createElement("button");choose.textContent="Import 16×256 JSON";
+  const file=document.createElement("input");file.type="file";file.accept=".json,application/json";file.hidden=true;
+  const upload=document.createElement("button");upload.textContent="Upload to instrument";
+  const stateLabel=document.createElement("output");
+  const storageKey=()=>`vonck-wavetable-${slot.value}`;
+  const refresh=()=>{stateLabel.textContent=localStorage.getItem(storageKey())?"Ready in browser":"Empty slot";};
+  slot.addEventListener("change",refresh);choose.addEventListener("click",()=>file.click());
+  file.addEventListener("change",()=>void run(async()=>{
+    const selected=file.files?.[0];if(!selected)return;
+    const parsed=JSON.parse(await selected.text()) as {frames?:number[][]}|number[][];
+    const frames=Array.isArray(parsed)?parsed:parsed.frames;
+    if(!Array.isArray(frames)||frames.length!==16||
+       frames.some(frame=>!Array.isArray(frame)||frame.length!==256))
+      throw new Error("Expected exactly 16 frames of 256 samples.");
+    localStorage.setItem(storageKey(),JSON.stringify(frames));refresh();
+  },"Reading wavetable…"));
+  upload.addEventListener("click",()=>void run(async()=>{
+    const saved=localStorage.getItem(storageKey());
+    if(!saved)throw new Error("Import a wavetable into this user slot first.");
+    const frames=JSON.parse(saved) as number[][];
+    await connection.request(Command.WavetableBegin,[Number(slot.value)]);
+    for(let frame=0;frame<16;frame++)for(let offset=0;offset<256;offset+=40){
+      const raw=frames[frame].slice(offset,offset+40);
+      const peak=Math.max(1,...raw.map(value=>Math.abs(value)));
+      const encoded=raw.map(value=>{
+        const normalized=peak<=1.01?value:value/peak;
+        return Math.max(0,Math.min(127,Math.round(64+normalized*63)));
+      });
+      await connection.request(Command.WavetableData,
+        [frame,...valueBytes(offset),...encoded]);
+    }
+    await connection.request(Command.WavetableEnd,[]);
+    setStatus(`User table ${Number(slot.value)+17} is active until another instrument is selected.`);
+  },"Uploading wavetable…"));
+  refresh();tools.append(slotLabel,choose,upload,stateLabel,file);
+  section.append(heading,description,tools);editor.append(section);
 }
 
 function grouped(parameters: Parameter[]): Map<string, Parameter[]> {
@@ -275,7 +368,7 @@ function renderParameters(parameters: Parameter[], values: number[], scope: "pat
         if (scope === "patch" && lane === 3 && parameter.id < 7) parameterOutputRefreshers.forEach(refresh => refresh());
         else updateOutput();
         markDirty(scope);
-        const target = scope === "patch" ? patchId() : scope === "bank" ? Number(bankSelect.value) : 0;
+        const target = scope === "patch" ? patchId() : scope === "bank" ? Math.floor(patchId()/16) : 0;
         const protocolScope = scope === "patch" ? Scope.Patch : scope === "bank" ? Scope.Bank : Scope.Global;
         const key = `${protocolScope}:${target}:${lane}:${parameter.id}`;
         window.clearTimeout(sendTimers.get(key));
@@ -644,7 +737,8 @@ function renderVisualPerformance(): void {
     track.append(fill); row.append(label, track); motionDisplay.append(row);
     motionBars.set(name, fill);
   });
-  instrumentLabel.append(bankTitle, visualBankSelect, instrumentTitle, instrumentSelect);
+  bankTitle.hidden=true;visualBankSelect.hidden=true;
+  instrumentLabel.append(instrumentTitle, instrumentSelect);
   stage.append(canvas, phraseDisplay, instrumentLabel, motionDisplay, laneLegend); shell.append(toolbar, stage); editor.append(shell);
 
   const context = canvas.getContext("2d");
@@ -706,14 +800,31 @@ function renderVisualPerformance(): void {
     { background: [9, 5, 14], colours: [[171, 116, 224], [60, 191, 222], [226, 96, 153], [238, 222, 190], [54, 77, 188], [132, 211, 175]] },
     { background: [4, 5, 5], colours: [[240, 47, 42], [43, 204, 79], [38, 102, 229], [246, 207, 36], [232, 48, 190], [231, 237, 229]] },
   ];
-  let sceneCharacter = sceneCharacters[patchId() % 16];
-  let scenePalette = scenePalettes[patchId() % 16];
+  // The renderer identity is fixed per instrument. These 32 profiles share
+  // drawing primitives, but differ deliberately in geometry, camera, density,
+  // contrast and their authored palette.
+  const visualCharacters=instruments.map((identity,index)=>{
+    const base=sceneCharacters[index%sceneCharacters.length];
+    return {...base,name:identity.name,
+      camera:Math.max(.2,base.camera*(.72+(index%5)*.13)),
+      scale:base.scale*(.82+((index*3)%7)*.055),
+      particles:base.particles*(.7+((index*5)%9)*.075),
+      geometry:(base.geometry+index)%6};
+  });
+  const visualPalettes=instruments.map((identity,index)=>{
+    const [r,g,b]=identity.palette;
+    const base=scenePalettes[index%scenePalettes.length];
+    return {background:[Math.round(r*.025),Math.round(g*.025),Math.round(b*.025)],
+      colours:base.colours.map((colour,variant)=>[
+        Math.min(255,Math.round(colour[0]*.62+r*(.38+variant*.015))),
+        Math.min(255,Math.round(colour[1]*.62+g*(.38+variant*.015))),
+        Math.min(255,Math.round(colour[2]*.62+b*(.38+variant*.015)))])};
+  });
+  let sceneCharacter = visualCharacters[patchId()];
+  let scenePalette = visualPalettes[patchId()];
   let lastTime = performance.now(), clearRequested = true, lastNoteAt = 0;
   const bankColour = () => {
-    const red = Math.round((state.bank[14] ?? 72) / 127 * 255);
-    const green = Math.round((state.bank[15] ?? 84) / 127 * 255);
-    const blue = Math.round((state.bank[16] ?? 42) / 127 * 255);
-    return [red, green, blue];
+    return instruments[visualTarget]?.palette??[72,84,42];
   };
   const laneColour = (lane: number, alpha: number) => {
     const [red, green, blue] = bankColour();
@@ -760,25 +871,21 @@ function renderVisualPerformance(): void {
     if (forms.length > 110) forms.splice(0, forms.length - 110);
   };
   const anchorFraction = (value: number) => ((value * .61803398875) % 1 + 1) % 1;
-  bankNames.slice(0, capabilities?.bankCount ?? bankNames.length).forEach((name, bank) =>
-    visualBankSelect.add(new Option(`${bank} · ${name}`, String(bank))));
-  visualBankSelect.value = bankSelect.value;
-  sceneCharacters.forEach((character, program) =>
-    instrumentSelect.add(new Option(`${program + 1} · ${character.name}`, String(program))));
-  instrumentSelect.value = String(patchId() % 16);
+  instruments.forEach((identity,program)=>
+    instrumentSelect.add(new Option(`${program + 1} · ${identity.name}`,String(program))));
+  instrumentSelect.value=String(patchId());
   let visualTarget = patchId();
   let phraseRefreshGeneration = 0;
   const applyVisualTarget = (target: number) => {
     const targetChanged = target !== visualTarget;
     visualTarget = target;
-    const program = target % 16;
-    bankSelect.value = String(Math.floor(target / 16));
-    visualBankSelect.value = bankSelect.value;
+    const program = target;
+    bankSelect.value = "0";
     patchSelect.value = String(program);
     instrumentSelect.value = String(program);
-    sceneCharacter = sceneCharacters[program];
-    scenePalette = scenePalettes[program];
-    compositionMode = (target + Math.floor(target / 16) * 3) % 5;
+    sceneCharacter = visualCharacters[program];
+    scenePalette = visualPalettes[program];
+    compositionMode = target % 5;
     eventCount += 5; distortionEnergy = Math.max(distortionEnergy, .18);
     activityText.textContent = `Instrument ${program + 1} · ${sceneCharacter.name}`;
     if (targetChanged && (capabilities?.speechPhrases ?? 0) > 0) {
@@ -798,15 +905,10 @@ function renderVisualPerformance(): void {
   };
   visualPatchFollower = applyVisualTarget;
   instrumentSelect.addEventListener("change", () => void run(async () => {
-    const target = Number(visualBankSelect.value) * 16 + Number(instrumentSelect.value);
+    const target = Number(instrumentSelect.value);
     applyVisualTarget(target);
     await connection.request(Command.Select, connection.targetBytes(target));
   }, "Changing instrument…"));
-  visualBankSelect.addEventListener("change", () => void run(async () => {
-    const target = Number(visualBankSelect.value) * 16 + Number(instrumentSelect.value);
-    applyVisualTarget(target);
-    await connection.request(Command.Select, connection.targetBytes(target));
-  }, "Changing bank…"));
   const spawnNote = (note: number, velocity: number, lane: number) => {
     const width = canvas.clientWidth || 800, height = canvas.clientHeight || 500;
     eventCount++;
@@ -924,6 +1026,13 @@ function renderVisualPerformance(): void {
       else if (data[1] === 71) controls.resonance = data[2];
       else if (data[1] === 1) controls.modulation = data[2];
       else if (data[1] === 2) controls.breath = data[2];
+      else if(data[1]>=20&&data[1]<=23){
+        state.macros[data[1]-20]=data[2];
+        controls.cutoff=state.macros[0];
+        controls.modulation=state.macros[1];
+        controls.breath=state.macros[2];
+        controls.resonance=state.macros[3];
+      }
       updateMotion();
     } else if (type === 0xe0) {
       controls.bend = (data[1] ?? 0) | ((data[2] ?? 64) << 7);
@@ -1378,7 +1487,8 @@ function render(): void {
   stopVisualPerformance();
   if (sensorTimer) { window.clearTimeout(sensorTimer); sensorTimer = undefined; }
   if (!capabilities) return;
-  if (activeTab === "bass" || activeTab === "pad" || activeTab === "lead") {
+  if(activeTab==="performance")renderPerformance();
+  else if (activeTab === "bass" || activeTab === "pad" || activeTab === "lead") {
     const lane = { bass: 0, pad: 1, lead: 2 }[activeTab];
     const visible = sceneParameters.filter(parameter => lane === 1 || !["Chorus", "Delay"].includes(parameter.section)).map(parameter =>
       lane === 1 && ["Chorus", "Delay"].includes(parameter.section)
@@ -1386,6 +1496,7 @@ function render(): void {
         : parameter);
     renderParameters(visible, state.lanes[lane], "patch", lane);
   } else if (activeTab === "voice") renderVoice();
+  else if(activeTab==="wavetable")renderWavetable();
   else if (activeTab === "visuals") renderVisualPerformance();
   else if (activeTab === "sequence") renderParameters(patchSharedParameters.filter(parameter => parameter.id < 35 || parameter.id === 99 || parameter.id === 100), state.shared, "patch", 3);
   else if (activeTab === "articulation") renderParameters(patchSharedParameters.filter(parameter => parameter.id >= 35 && parameter.id < 99), state.shared, "patch", 3);
@@ -1397,7 +1508,7 @@ function render(): void {
   else renderSensor();
 }
 
-const tabs: [Tab, string][] = [["bass", "Bass"], ["pad", "Pad + effects"], ["lead", "Lead"], ["voice", "SAM voice"], ["sequence", "Sequence"], ["articulation", "Low articulation"], ["motion", "Patch motion"], ["bank", "Bank interaction"], ["globals", "Globals"], ["sensor", "Sensor monitor"], ["visuals", "Visual performance"]];
+const tabs: [Tab, string][] = [["performance","Performance"],["bass", "Bass"], ["pad", "Pad + effects"], ["lead", "Lead"], ["voice", "SAM voice"],["wavetable","Wavetable"], ["sequence", "Sequence"], ["articulation", "Low articulation"], ["motion", "Patch motion"], ["bank", "Designer interaction"], ["globals", "Globals"], ["sensor", "Sensor monitor"], ["visuals", "Visual performance"]];
 tabs.forEach(([id, label]) => {
   const button = document.createElement("button"); button.textContent = label; button.dataset.tab = id; if (id === activeTab) button.classList.add("active");
   button.addEventListener("click", () => { activeTab = id; $("#tabs").querySelectorAll("button").forEach(item => item.classList.toggle("active", item === button)); render(); });
@@ -1414,7 +1525,7 @@ $("#connect").addEventListener("click", () => run(async () => {
   capabilities = await connection.connect();
   populateBanks(capabilities.bankCount);
   sensorSnapshotSupported = undefined;
-  $("#connection-light").classList.add("on"); $("#connection-label").textContent = `Pocket SCION ${capabilities.firmware}`;
+  $("#connection-light").classList.add("on"); $("#connection-label").textContent = `Vonck Waves ${capabilities.firmware}`;
   await loadCurrent();
 }, "Requesting USB MIDI and SysEx access…"));
 
@@ -1424,8 +1535,8 @@ connection.addEventListener("patchchange", event => {
   const target = (event as CustomEvent<number>).detail;
   if (target < capabilities.patchCount && visualPatchFollower?.(target)) return;
   if (target >= capabilities.patchCount || target === patchId()) return;
-  bankSelect.value = String(Math.floor(target / 16));
-  patchSelect.value = String(target % 16);
+  bankSelect.value = "0";
+  patchSelect.value = String(target);
   void run(() => loadCurrent(target, false), "Following device patch change…");
 });
 connection.addEventListener("rootchange", event => {
@@ -1436,7 +1547,7 @@ connection.addEventListener("rootchange", event => {
 });
 $("#reload").addEventListener("click", () => run(loadCurrent, "Reloading…"));
 $("#save-patch").addEventListener("click", () => run(async () => { await connection.request(Command.Commit, addressed(Scope.Patch, patchId()), 5000); dirty.delete("patch"); renderDirty(); setStatus("Patch saved to Pocket SCION flash."); }, "Saving patch…"));
-$("#save-bank").addEventListener("click", () => run(async () => { const bank = Number(bankSelect.value); await connection.request(Command.Commit, addressed(Scope.Bank, bank), 5000); dirty.delete("bank"); renderDirty(); setStatus("Bank interaction settings saved."); }, "Saving bank settings…"));
+$("#save-bank").addEventListener("click", () => run(async () => { const bank = Math.floor(patchId()/16); await connection.request(Command.Commit, addressed(Scope.Bank, bank), 5000); dirty.delete("bank"); renderDirty(); setStatus("Designer interaction settings saved."); }, "Saving designer settings…"));
 $("#save-globals").addEventListener("click", () => run(async () => { await connection.request(Command.Commit, addressed(Scope.Global, 0), 5000); dirty.delete("globals"); renderDirty(); setStatus("Global settings saved."); }, "Saving globals…"));
 $("#revert").addEventListener("click", () => run(async () => { await connection.request(Command.Revert, addressed(Scope.Patch, patchId())); await loadCurrent(); }, "Reverting patch…"));
 $("#restore").addEventListener("click", () => { if (confirm("Remove this saved override and restore its compiled default?")) run(async () => { await connection.request(Command.Restore, addressed(Scope.Patch, patchId()), 6000); await loadCurrent(); }, "Restoring default…"); });

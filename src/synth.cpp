@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "midi_uart.h"
@@ -14,6 +15,8 @@
 #include "raw_capture.h"
 #include "sam_voice.h"
 #include "status_rgb.h"
+#include "vonck.h"
+#include "wavetable.h"
 
 // PRA32-U uses Arduino's boolean alias in its otherwise portable DSP headers.
 using boolean = bool;
@@ -309,6 +312,30 @@ uint8_t active_bank_id = 0xffu;
 bool active_patch_dirty = false;
 bool active_bank_dirty = false;
 bool globals_dirty = false;
+bool startup_call_pending = false;
+uint32_t startup_call_frame = 0u;
+
+void load_macro_values(synth_t *synth, uint8_t instrument) {
+    for (unsigned macro = 0u; macro < VONCK_MACRO_COUNT; ++macro)
+        synth->macro_value[macro] = 64;
+    uint8_t stored[sizeof(synth->macro_value)] = {};
+    size_t stored_size = 0u;
+    if (!preset_store_load_prefix(preset_store_vonck_macro_key(instrument),
+                                  stored, sizeof(stored), &stored_size)) return;
+    if (stored_size == VONCK_MACRO_COUNT) {
+        // Migrate the original four unsigned 0..255 macro bytes.
+        for (unsigned macro = 0u; macro < VONCK_MACRO_COUNT; ++macro)
+            synth->macro_value[macro] = stored[macro];
+    } else if (stored_size >= sizeof(synth->macro_value)) {
+        std::memcpy(synth->macro_value, stored, sizeof(synth->macro_value));
+    }
+    for (unsigned macro = 0u; macro < VONCK_MACRO_COUNT; ++macro) {
+        if (synth->macro_value[macro] < -127)
+            synth->macro_value[macro] = -127;
+        if (synth->macro_value[macro] > 255)
+            synth->macro_value[macro] = 255;
+    }
+}
 uint8_t editor_led_brightness = 127u;
 
 struct speech_base_record_t {
@@ -327,35 +354,124 @@ static_assert(sizeof(speech_base_record_t) <= 236u,
 static_assert(sizeof(speech_extension_record_t) <= 236u,
               "Speech extension must fit one flash payload");
 
+struct voice_character_preset_t {
+    const char *name;
+    uint8_t speed;
+    uint8_t pitch;
+    uint8_t mouth;
+    uint8_t throat;
+    uint8_t motion_chance;
+    uint8_t motion_amount;
+};
+
+enum voice_character_id_t : uint8_t {
+    VOICE_NATURAL,
+    VOICE_ELF,
+    VOICE_ROBOT,
+    VOICE_STUFFY,
+    VOICE_OLD,
+    VOICE_ALIEN,
+    VOICE_GIANT,
+    VOICE_RADIO,
+    VOICE_WHISPER,
+    VOICE_CHILD,
+};
+
+static constexpr voice_character_preset_t voice_characters[] = {
+    {"Natural", 72u, 64u, 128u, 128u, 24u, 14u},
+    {"Elf", 72u, 64u, 110u, 160u, 34u, 20u},
+    {"Robot", 92u, 60u, 190u, 190u, 18u, 10u},
+    {"Stuffy", 82u, 72u, 105u, 110u, 22u, 12u},
+    {"Old", 82u, 32u, 145u, 145u, 30u, 16u},
+    {"Alien", 100u, 64u, 200u, 150u, 58u, 34u},
+    {"Giant", 68u, 104u, 118u, 88u, 20u, 12u},
+    {"Radio", 78u, 58u, 184u, 106u, 28u, 18u},
+    {"Whisper", 88u, 42u, 172u, 120u, 42u, 24u},
+    {"Child", 68u, 36u, 156u, 172u, 38u, 22u},
+};
+
+static constexpr uint8_t instrument_voice_character[VONCK_INSTRUMENT_COUNT] = {
+    VOICE_GIANT,   VOICE_ELF,     VOICE_WHISPER, VOICE_GIANT,
+    VOICE_ALIEN,   VOICE_RADIO,   VOICE_ELF,     VOICE_GIANT,
+    VOICE_CHILD,   VOICE_OLD,     VOICE_GIANT,   VOICE_CHILD,
+    VOICE_RADIO,   VOICE_GIANT,   VOICE_ROBOT,   VOICE_ALIEN,
+    VOICE_ELF,     VOICE_CHILD,   VOICE_ROBOT,   VOICE_ROBOT,
+    VOICE_ALIEN,   VOICE_RADIO,   VOICE_OLD,     VOICE_RADIO,
+    VOICE_CHILD,   VOICE_ALIEN,   VOICE_GIANT,   VOICE_RADIO,
+    VOICE_ROBOT,   VOICE_GIANT,   VOICE_ELF,     VOICE_ALIEN,
+};
+
 void build_default_speech(uint8_t id, sam_voice_patch_t *record) {
-    static constexpr const char *phrases[SAM_VOICE_PHRASE_COUNT] = {
-        "Happy Birthday to you",
-        "Happy Birthday dear friend",
-        "Dance, Dance",
-        "How old are you now?",
-        "one thousand years!",
-        "Metronome",
-        "Happy, Happy",
-        "Music makes me dance",
-        "Acid!",
-        "Pants on?! Pants off!?",
+    static constexpr const char *voice_lines[VONCK_INSTRUMENT_COUNT][2] = {
+        {"The waves are turning", "Foam across the dark water"},
+        {"Rain remains in the leaves", "The forest is breathing"},
+        {"Walk carefully on the ice", "A silver crack is growing"},
+        {"The river moves below us", "Listen inside the cavern"},
+        {"The moon is pulling", "We drift beyond the horizon"},
+        {"A distant station is calling", "The signal crosses the heat"},
+        {"Light arrives over the ice", "The sky begins to shimmer"},
+        {"Fire is sleeping in the snow", "Ash falls without a sound"},
+        {"Something beautiful is coming", "Dream forward into the light"},
+        {"I almost remember", "Your voice dissolves in the fog"},
+        {"Breathe slowly and descend", "The dream has no bottom"},
+        {"We are friendly ghosts", "Do not be afraid of us"},
+        {"Remain calm and listen", "The hidden alarm is near"},
+        {"Gravity is made of velvet", "Fall softly into darkness"},
+        {"The carnival turns at dusk", "Sweet music becomes strange"},
+        {"Another stair is waiting", "We continue upward forever"},
+        {"Paper birds cross the room", "A fragile flock takes flight"},
+        {"Glass flowers are opening", "The garden catches every colour"},
+        {"Tiny machines are gathering", "Metal wings begin to twitch"},
+        {"The electric fruit is ripe", "Bright branches start to buzz"},
+        {"Nothing here is natural", "The plastic leaves are sweating"},
+        {"The machines are dreaming", "A heavy pulse wakes below"},
+        {"The carousel remembers", "Round and round and broken"},
+        {"Neon traffic fills the rain", "Every light begins to blur"},
+        {"The sun is flowering", "A golden flare opens wide"},
+        {"The field is overloaded", "Lightning changes its direction"},
+        {"This empty room is singing", "The stone remembers every voice"},
+        {"Old satellites are calling", "Their orbit slowly comes apart"},
+        {"The angles have a fever", "Perfect shapes begin to fold"},
+        {"The streets are underwater", "Neon echoes through the deep"},
+        {"A new star is forming", "Dust collapses into radiance"},
+        {"The signal is slipping", "Something waits beyond the noise"},
     };
+    const vonck_instrument_meta_t *identity =
+        vonck_instrument((uint8_t)(id % VONCK_INSTRUMENT_COUNT));
     const uint8_t bank = static_cast<uint8_t>(id / 16u);
     const uint8_t program = static_cast<uint8_t>(id % 16u);
+    const voice_character_preset_t &character =
+        voice_characters[instrument_voice_character[
+            id % VONCK_INSTRUMENT_COUNT]];
+    const auto varied = [id](uint8_t value, unsigned salt) {
+        int result = static_cast<int>(value) +
+            static_cast<int>((id * (7u + salt * 2u) + salt * 3u) % 7u) - 3;
+        if (result < 0) result = 0;
+        if (result > 255) result = 255;
+        return static_cast<uint8_t>(result);
+    };
     std::memset(record, 0, sizeof(*record));
     record->enabled = 1u;
     record->level = 25u;
-    record->speed = static_cast<uint8_t>(62u + (program % 7u) * 4u);
-    record->pitch = static_cast<uint8_t>(48u + ((bank * 11u + program * 5u) % 46u));
-    record->mouth = static_cast<uint8_t>(96u + ((bank * 13u + program * 3u) % 80u));
-    record->throat = static_cast<uint8_t>(92u + ((bank * 7u + program * 9u) % 88u));
+    record->speed = varied(character.speed, 0u);
+    record->pitch = varied(character.pitch, 1u);
+    record->mouth = varied(character.mouth, 2u);
+    record->throat = varied(character.throat, 3u);
     record->density = static_cast<uint8_t>(20u + (program % 5u) * 9u);
     record->sensor_influence = static_cast<uint8_t>(64u + (bank % 4u) * 16u);
-    record->motion_chance = 34u;
-    record->motion_amount = 22u;
+    record->motion_chance = character.motion_chance;
+    record->motion_amount = character.motion_amount;
+    const char *lines[SAM_VOICE_PHRASE_COUNT] = {
+        identity->name,
+        voice_lines[id % VONCK_INSTRUMENT_COUNT][0],
+        voice_lines[id % VONCK_INSTRUMENT_COUNT][1],
+        identity->macro[0].low, identity->macro[0].high,
+        identity->macro[1].high, identity->macro[2].high,
+        identity->macro[3].high, "Listen closely", "We are changing",
+    };
     for (uint8_t phrase = 0u; phrase < SAM_VOICE_PHRASE_COUNT; ++phrase) {
-        std::strncpy(record->phrase[phrase], phrases[phrase],
-                     SAM_VOICE_PHRASE_LENGTH - 1u);
+        std::snprintf(record->phrase[phrase], SAM_VOICE_PHRASE_LENGTH,
+                      "%s", lines[phrase]);
     }
 }
 
@@ -531,6 +647,13 @@ static_assert(sizeof(scales) / sizeof(scales[0]) == scene_count);
 static_assert(sizeof(scene_bpm) / sizeof(scene_bpm[0]) == scene_count);
 static_assert(sizeof(euclid_lengths) / sizeof(euclid_lengths[0]) == scene_count);
 static_assert(sizeof(melodic_motifs) / sizeof(melodic_motifs[0]) == scene_count);
+
+int vonck_macro_delta(const synth_t *synth, uint8_t macro) {
+    const uint8_t instrument = static_cast<uint8_t>(
+        synth->bank_index * scene_count + synth->program_index);
+    const int neutral = vonck_macro_curve(instrument, macro, 64u);
+    return static_cast<int>(synth->macro_effective[macro]) - neutral;
+}
 
 uint32_t random_u32(synth_t *synth) {
     uint32_t x = synth->random_state;
@@ -1504,6 +1627,72 @@ void build_default_articulation(uint8_t bank, uint8_t program,
     }
 }
 
+void apply_vonck_percussion_character(uint8_t instrument,
+                                      patch_record_t *record) {
+    enum : uint8_t {
+        PERC_FAMILY_NONE, PERC_FAMILY_ORGANIC, PERC_FAMILY_IMPACT,
+        PERC_FAMILY_METAL, PERC_FAMILY_PULSE, PERC_FAMILY_BROKEN,
+    };
+    static constexpr uint8_t balance[VONCK_INSTRUMENT_COUNT] = {
+        46,22,28,40, 0,24, 0,44, 0, 0, 0, 0,48, 0,56, 0,
+        30,30,64,34,42,38,58,52, 0,56, 0,38,64,34, 0,52,
+    };
+    static constexpr uint8_t family[VONCK_INSTRUMENT_COUNT] = {
+        2,1,3,1, 0,5,0,2, 0,0,0,0,4,0,5,0,
+        1,3,3,1,1,4,5,4, 0,3,0,5,5,1,0,5,
+    };
+    const uint8_t id = instrument % VONCK_INSTRUMENT_COUNT;
+    if (balance[id] == 0u) {
+        record->low_mode = LOW_MODE_BASS;
+        return;
+    }
+    record->low_mode = LOW_MODE_HYBRID;
+    record->low_balance = balance[id];
+    record->low_sensor = 92u;
+    record->low_variation = family[id] == PERC_FAMILY_BROKEN ? 112u : 84u;
+
+    static constexpr uint8_t weights[5][6] = {
+        {70,38,96,42,24,88},    // organic: tom, wood and sparse droplets
+        {127,52,104,18,8,30},   // impact: kick and tom mass
+        {48,72,42,112,74,96},   // metal: hats and shaker texture
+        {118,96,50,54,20,32},   // pulse: kick/backbeat machinery
+        {82,108,64,88,52,104},  // broken: mixed kit and ratcheted debris
+    };
+    const uint8_t row = static_cast<uint8_t>(family[id] - 1u);
+    for (uint8_t slot = 0u; slot < 6u; ++slot)
+        record->articulation[slot].weight = weights[row][slot];
+
+    articulation_slot_t &aux = record->articulation[5];
+    const uint8_t aux_algorithm =
+        family[id] == PERC_FAMILY_ORGANIC ? PERC_RIM_WOOD :
+        family[id] == PERC_FAMILY_METAL ? PERC_SHAKER_METAL :
+        family[id] == PERC_FAMILY_BROKEN ? PERC_RIM_WOOD : PERC_CLAP;
+    aux.algorithm_role = pack_articulation(aux_algorithm, PERC_ROLE_FILL);
+
+    for (articulation_slot_t &slot : record->articulation) {
+        if (family[id] == PERC_FAMILY_ORGANIC) {
+            slot.noise = adjust_u7(slot.noise, -20);
+            slot.decay = adjust_u7(slot.decay, 10);
+            slot.transient = adjust_u7(slot.transient, -8);
+        } else if (family[id] == PERC_FAMILY_IMPACT) {
+            slot.noise = adjust_u7(slot.noise, -14);
+            slot.decay = adjust_u7(slot.decay, 8);
+            slot.transient = adjust_u7(slot.transient, 18);
+        } else if (family[id] == PERC_FAMILY_METAL) {
+            slot.tone = adjust_u7(slot.tone, 18);
+            slot.noise = adjust_u7(slot.noise, 22);
+            slot.transient = adjust_u7(slot.transient, 10);
+        } else if (family[id] == PERC_FAMILY_PULSE) {
+            slot.transient = adjust_u7(slot.transient, 12);
+            slot.ratchet = adjust_u7(slot.ratchet, -14);
+        } else {
+            slot.noise = adjust_u7(slot.noise, 10);
+            slot.ratchet = adjust_u7(slot.ratchet, 28);
+            slot.transient = adjust_u7(slot.transient, 14);
+        }
+    }
+}
+
 struct percussive_profile_t {
     int8_t density[3];
     uint8_t gate_q5[3];
@@ -1712,6 +1901,13 @@ void apply_style_composition(uint8_t bank, uint8_t program,
 }
 
 void build_default_patch(uint8_t id, patch_record_t *record) {
+    // The flat Vonck catalogue deliberately draws from the most useful
+    // timbral/compositional regions of the former 256-patch laboratory bank.
+    // Overrides are still keyed by the flat instrument ID.
+    const uint8_t instrument = id;
+    const bool is_vonck = id < VONCK_INSTRUMENT_COUNT;
+    if (is_vonck)
+        id = vonck_instrument(id)->source_patch;
     const uint8_t bank = id / scene_count;
     const uint8_t program = id % scene_count;
     for (uint8_t lane = 0u; lane < 3u; ++lane) {
@@ -1737,6 +1933,7 @@ void build_default_patch(uint8_t id, patch_record_t *record) {
     if (bank == 3u) apply_percussive_profile(program, record);
     build_default_patch_behavior(id, record, true);
     if (bank >= 8u) apply_style_composition(bank, program, record);
+    if (is_vonck) apply_vonck_percussion_character(instrument, record);
 }
 
 bool load_patch_override(uint8_t id, patch_record_t *record) {
@@ -2023,22 +2220,38 @@ void lane_control_change(uint8_t lane, uint8_t control, uint8_t value) {
     else upper_engine.control_change(control, value);
 }
 
-void set_live_amp_envelope(float expression, float proximity,
-                           float release_source) {
+void set_live_amp_envelope(const synth_t *synth, float expression,
+                           float proximity, float release_source) {
     const uint8_t decay_motion = patch_behavior_storage(
         active_patch, PATCH_AMP_DECAY_MOTION);
     const uint8_t sustain_motion = patch_behavior_storage(
         active_patch, PATCH_AMP_SUSTAIN_MOTION);
     const uint8_t release_motion = patch_behavior_storage(
         active_patch, PATCH_AMP_RELEASE_MOTION);
+    const int character = vonck_macro_delta(synth, 0u);
+    const int activity = vonck_macro_delta(synth, 1u);
+    const int atmosphere = vonck_macro_delta(synth, 2u);
+    const int detail = vonck_macro_delta(synth, 3u);
     for (uint8_t lane = 0u; lane < SYNTH_LANE_COUNT; ++lane) {
         const scene_t &base = active_patch.lane[lane];
+        lane_control_change(lane, AMP_ATTACK, clamp_u7(
+            base.amp_attack + atmosphere / 5 - activity / 6));
         lane_control_change(lane, AMP_DECAY, clamp_u7(
-            base.amp_decay + static_cast<int>(expression * decay_motion)));
+            base.amp_decay + static_cast<int>(expression * decay_motion) +
+            character / 2 + activity / 6));
         lane_control_change(lane, AMP_SUSTAIN, clamp_u7(
-            base.amp_sustain + static_cast<int>(proximity * sustain_motion)));
+            base.amp_sustain + static_cast<int>(proximity * sustain_motion) +
+            atmosphere / 8));
         lane_control_change(lane, AMP_RELEASE, clamp_u7(
-            base.amp_release + static_cast<int>(release_source * release_motion)));
+            base.amp_release +
+            static_cast<int>(release_source * release_motion) +
+            atmosphere / 2 + detail / 5));
+        lane_control_change(lane, EG_ATTACK, clamp_u7(
+            base.eg_attack + atmosphere / 6 - activity / 8));
+        lane_control_change(lane, EG_DECAY, clamp_u7(
+            base.eg_decay + character / 2 + detail / 4));
+        lane_control_change(lane, EG_RELEASE, clamp_u7(
+            base.eg_release + atmosphere / 2 + detail / 5));
     }
 }
 
@@ -2084,8 +2297,9 @@ uint8_t articulation_role_strength(uint8_t role, uint8_t step) {
     return match ? 4u : 1u;
 }
 
-void restore_low_base(const scene_t &base, float expression,
-                      float proximity, float sensor_depth) {
+void restore_low_base(const synth_t *synth, const scene_t &base,
+                      float expression, float proximity,
+                      float sensor_depth) {
     const float depth = sensor_depth / 127.0f;
     const sensor_route_t route = sensor_route();
     lane_control_change(bass_lane, MIXER_SUB_OSC, base.sub_mix);
@@ -2101,12 +2315,28 @@ void restore_low_base(const scene_t &base, float expression,
     lane_control_change(bass_lane, EG_OSC_AMT, base.eg_osc_amt);
     lane_control_change(bass_lane, EG_OSC_DST, base.eg_osc_dst);
     lane_control_change(bass_lane, AMP_GAIN, base.amp_gain);
-    lane_control_change(bass_lane, AMP_DECAY, base.amp_decay);
-    lane_control_change(bass_lane, AMP_SUSTAIN, base.amp_sustain);
-    lane_control_change(bass_lane, AMP_RELEASE, base.amp_release);
+    const int character = vonck_macro_delta(synth, 0u);
+    const int activity = vonck_macro_delta(synth, 1u);
+    const int atmosphere = vonck_macro_delta(synth, 2u);
+    const int detail = vonck_macro_delta(synth, 3u);
+    lane_control_change(bass_lane, AMP_ATTACK, clamp_u7(
+        base.amp_attack + atmosphere / 5 - activity / 6));
+    lane_control_change(bass_lane, AMP_DECAY, clamp_u7(
+        base.amp_decay + character / 2 + activity / 6));
+    lane_control_change(bass_lane, AMP_SUSTAIN, clamp_u7(
+        base.amp_sustain + atmosphere / 8));
+    lane_control_change(bass_lane, AMP_RELEASE, clamp_u7(
+        base.amp_release + atmosphere / 2 + detail / 5));
+    lane_control_change(bass_lane, EG_ATTACK, clamp_u7(
+        base.eg_attack + atmosphere / 6 - activity / 8));
+    lane_control_change(bass_lane, EG_DECAY, clamp_u7(
+        base.eg_decay + character / 2 + detail / 4));
+    lane_control_change(bass_lane, EG_RELEASE, clamp_u7(
+        base.eg_release + atmosphere / 2 + detail / 5));
 }
 
-low_articulation_t prepare_low_articulation(uint8_t mode, uint8_t step,
+low_articulation_t prepare_low_articulation(const synth_t *synth,
+                                             uint8_t mode, uint8_t step,
                                              uint32_t random,
                                              float expression,
                                              float proximity, float spread) {
@@ -2116,7 +2346,13 @@ low_articulation_t prepare_low_articulation(uint8_t mode, uint8_t step,
     uint8_t balance = active_patch.low_mode == LOW_MODE_INHERIT
         ? active_bank.low_balance : active_patch.low_balance;
     const float sensor_depth = active_patch.low_sensor / 127.0f;
-    const float variation = active_patch.low_variation / 127.0f;
+    const int macro_character = vonck_macro_delta(synth, 0u);
+    const int macro_activity = vonck_macro_delta(synth, 1u);
+    const int macro_atmosphere = vonck_macro_delta(synth, 2u);
+    const int macro_detail = vonck_macro_delta(synth, 3u);
+    const float variation = clampf(
+        active_patch.low_variation / 127.0f +
+        static_cast<float>(macro_detail) / 300.0f, 0.0f, 1.5f);
     low_articulation_t result = {0, 1.0f, 1.0f};
 
     bool percussion = low_mode == LOW_MODE_PERCUSSION;
@@ -2124,13 +2360,14 @@ low_articulation_t prepare_low_articulation(uint8_t mode, uint8_t step,
         float gesture = (expression * 0.55f + spread * 0.30f +
                          proximity * 0.15f) - 0.5f;
         int chance = static_cast<int>(balance) + static_cast<int>(
-            gesture * variation * sensor_depth * 96.0f);
+            gesture * variation * sensor_depth * 96.0f) +
+            macro_activity / 2;
         if ((step & 7u) == 0u) chance -= 36;
         chance = chance < 0 ? 0 : chance > 127 ? 127 : chance;
         percussion = static_cast<int>(random & 127u) < chance;
     }
     if (low_mode == LOW_MODE_BASS || !percussion) {
-        restore_low_base(base, expression, proximity,
+        restore_low_base(synth, base, expression, proximity,
                          static_cast<float>(active_patch.low_sensor));
         return result;
     }
@@ -2146,7 +2383,7 @@ low_articulation_t prepare_low_articulation(uint8_t mode, uint8_t step,
         total = static_cast<uint16_t>(total + amount);
     }
     if (total == 0u) {
-        restore_low_base(base, expression, proximity,
+        restore_low_base(synth, base, expression, proximity,
                          static_cast<float>(active_patch.low_sensor));
         return result;
     }
@@ -2163,19 +2400,22 @@ low_articulation_t prepare_low_articulation(uint8_t mode, uint8_t step,
         static_cast<float>(random_motion) * variation);
     const int sensor_tone = static_cast<int>((proximity * 18.0f +
         expression * 14.0f) * sensor_depth);
-    uint8_t cutoff = clamp_u7(slot.tone + sensor_tone + random_motion);
+    uint8_t cutoff = clamp_u7(slot.tone + sensor_tone + random_motion +
+                              macro_character / 3);
     uint8_t resonance = clamp_u7(18 + static_cast<int>(
         slot.transient * 0.35f + expression * 18.0f * sensor_depth));
     uint8_t noise = clamp_u7(slot.noise + static_cast<int>(
-        expression * 18.0f * sensor_depth) + random_motion / 2);
+        expression * 18.0f * sensor_depth) + random_motion / 2 +
+        macro_detail / 3);
     uint8_t sub_mix = static_cast<uint8_t>(127u - noise);
     uint8_t osc_mix = clamp_u7(18 + static_cast<int>(noise * 0.78f));
     uint8_t filter_mode = 0u;
     uint8_t decay = clamp_u7(slot.decay + static_cast<int>(
-        spread * 20.0f * sensor_depth) + random_motion / 2);
+        spread * 20.0f * sensor_depth) + random_motion / 2 +
+        macro_atmosphere / 4);
     uint8_t release = clamp_u7(10 + static_cast<int>(decay * 0.48f));
     uint8_t pitch_env = clamp_u7(slot.transient + static_cast<int>(
-        expression * 20.0f * sensor_depth));
+        expression * 20.0f * sensor_depth) + macro_detail / 4);
     int tune = static_cast<int>(slot.tune) - 24;
 
     switch (algorithm) {
@@ -2222,6 +2462,8 @@ low_articulation_t prepare_low_articulation(uint8_t mode, uint8_t step,
 
     result.note_offset = static_cast<int8_t>(tune);
     result.ratchet_scale *= 0.20f + slot.ratchet / 64.0f;
+    result.ratchet_scale *= clampf(
+        1.0f + static_cast<float>(macro_detail) / 112.0f, 0.2f, 2.5f);
     lane_control_change(bass_lane, MIXER_SUB_OSC, sub_mix);
     lane_control_change(bass_lane, OSC_2_WAVE, 100u);
     lane_control_change(bass_lane, MIXER_OSC_MIX, osc_mix);
@@ -2401,6 +2643,11 @@ void synth_init(synth_t *synth) {
     synth->sensitivity_index = 4;
     synth->volume_index = 7;
     synth->duration_index = 3;
+    for (unsigned macro = 0; macro < VONCK_MACRO_COUNT; ++macro) {
+        synth->macro_value[macro] = 64u;
+        synth->macro_effective[macro] = 64u;
+        synth->macro_phase[macro] = (uint8_t)(macro * 37u);
+    }
     synth->speech_last_bar = 0xffu;
     synth->speech_last_phrase = 0xffu;
     global_record_t globals = default_global_record();
@@ -2412,19 +2659,23 @@ void synth_init(synth_t *synth) {
     bass_engine.initialize();
     middle_engine.initialize();
     upper_engine.initialize();
+    wavetable_select(0u);
+    bass_engine.set_custom_wave_frames(wavetable_frames());
+    middle_engine.set_custom_wave_frames(wavetable_frames());
+    upper_engine.set_custom_wave_frames(wavetable_frames());
     load_active_bank(0u);
     load_active_patch(0u);
+    load_macro_values(synth, 0u);
     apply_scenes(0u);
     multicore_launch_core1(core1_entry);
 }
 
 void synth_startup_chord(synth_t *synth) {
-    constexpr uint8_t chord[] = {45, 52, 57};
-    for (unsigned lane = 0; lane < sizeof(chord); ++lane) {
-        (void)start_note(synth, static_cast<uint8_t>(lane), chord[lane], 72,
-                         midi_channel_for_lane(synth, lane),
-                         SYNTH_SAMPLE_RATE * 2u);
-    }
+    // Schedule this after the I2S pipeline, both synth cores and the first
+    // display DMA frames are established. Rendering SAM in the first audio
+    // buffers can otherwise expose an RP2350 startup underflow as a buzz.
+    startup_call_frame = synth->transport_frame + SYNTH_SAMPLE_RATE * 2u;
+    startup_call_pending = true;
 }
 
 void synth_midi_chord_clear(synth_t *synth) {
@@ -2522,17 +2773,11 @@ void synth_set_root_step(synth_t *synth, int direction) {
 }
 
 void synth_set_program_step(synth_t *synth, int direction) {
-    int program = static_cast<int>(synth->program_index) + direction;
-    if (program < 0) program = scene_count - 1;
-    if (program >= scene_count) program = 0;
-    select_program(synth, synth->bank_index, static_cast<uint8_t>(program));
+    synth_set_instrument_step(synth, direction);
 }
 
 void synth_set_bank_step(synth_t *synth, int direction) {
-    int bank = static_cast<int>(synth->bank_index) + direction;
-    if (bank < 0) bank = bank_count - 1;
-    if (bank >= bank_count) bank = 0;
-    select_program(synth, static_cast<uint8_t>(bank), synth->program_index);
+    synth_set_instrument_step(synth, direction * static_cast<int>(scene_count));
 }
 
 uint8_t synth_program_id(const synth_t *synth) {
@@ -2544,29 +2789,82 @@ void synth_sync_midi(const synth_t *synth) {
     if (synth->raw_mode) return;
     uint8_t id = synth_program_id(synth);
     for_each_midi_channel(synth, [synth, id](uint8_t channel) {
-        midi_control_change(channel, 0, synth->bank_index);
-        midi_control_change(channel, 32, 0);
-        midi_program_change(channel, synth->program_index);
-        if (id < 128u) midi_control_change(channel, 23, id);
+        midi_program_change(channel, id);
+        for (uint8_t macro = 0u; macro < VONCK_MACRO_COUNT; ++macro) {
+            const int value = synth->macro_value[macro];
+            midi_control_change(channel, (uint8_t)(20u + macro),
+                (uint8_t)(value < 0 ? 0 : value > 127 ? 127 : value));
+        }
         midi_control_change(channel, 24,
                             synth->midi_multichannel ? 127u : 0u);
-        midi_control_change(channel, 20,
-            static_cast<uint8_t>(synth->sensitivity_index * 127u / 7u));
         midi_control_change(channel, 7,
             static_cast<uint8_t>(synth->volume_index * 127u / 11u));
-        midi_control_change(channel, 21,
-            static_cast<uint8_t>(synth->duration_index * 127u / 7u));
-        midi_control_change(channel, 22, synth->root_note);
         midi_pitch_bend(channel, 8192u);
     });
 }
 
+void synth_set_instrument(synth_t *synth, uint8_t instrument) {
+    instrument %= VONCK_INSTRUMENT_COUNT;
+    select_program(synth, (uint8_t)(instrument / scene_count),
+                   (uint8_t)(instrument % scene_count));
+}
+
+void synth_set_instrument_step(synth_t *synth, int direction) {
+    int instrument = (int)synth_program_id(synth) + direction;
+    while (instrument < 0) instrument += VONCK_INSTRUMENT_COUNT;
+    while (instrument >= (int)VONCK_INSTRUMENT_COUNT)
+        instrument -= (int)VONCK_INSTRUMENT_COUNT;
+    synth_set_instrument(synth, (uint8_t)instrument);
+}
+
+void synth_set_macro(synth_t *synth, uint8_t macro, int16_t value) {
+    if (macro >= VONCK_MACRO_COUNT) return;
+    if (value < -127) value = -127;
+    if (value > 255) value = 255;
+    synth->macro_value[macro] = value;
+    if (!synth->raw_mode) for_each_midi_channel(synth, [synth, macro](uint8_t channel) {
+        const int midi_value = synth->macro_value[macro];
+        midi_control_change(channel, (uint8_t)(20u + macro),
+            (uint8_t)(midi_value < 0 ? 0 :
+                      midi_value > 127 ? 127 : midi_value));
+    });
+}
+
+void synth_set_macro_step(synth_t *synth, uint8_t macro, int direction) {
+    if (macro >= VONCK_MACRO_COUNT) return;
+    int value = (int)synth->macro_value[macro] + direction;
+    if (value < -127) value = -127;
+    if (value > 255) value = 255;
+    synth_set_macro(synth, macro, (int16_t)value);
+}
+
+int16_t synth_macro(const synth_t *synth, uint8_t macro) {
+    return macro < VONCK_MACRO_COUNT ? synth->macro_value[macro] : 0;
+}
+int16_t synth_macro_effective(const synth_t *synth, uint8_t macro) {
+    return macro < VONCK_MACRO_COUNT ? synth->macro_effective[macro] : 0;
+}
+const char *synth_instrument_name(const synth_t *synth) {
+    return vonck_instrument(synth_program_id(synth))->name;
+}
+const char *synth_macro_name(const synth_t *synth, uint8_t macro) {
+    return vonck_instrument(synth_program_id(synth))->macro[macro % 4u].name;
+}
+const char *synth_macro_low_label(const synth_t *synth, uint8_t macro) {
+    return vonck_instrument(synth_program_id(synth))->macro[macro % 4u].low;
+}
+const char *synth_macro_high_label(const synth_t *synth, uint8_t macro) {
+    return vonck_instrument(synth_program_id(synth))->macro[macro % 4u].high;
+}
+
 static void select_program(synth_t *synth, uint8_t bank, uint8_t program) {
-    synth->bank_index = static_cast<uint8_t>(bank % bank_count);
+    synth->bank_index = static_cast<uint8_t>(bank % 2u);
     synth->program_index = static_cast<uint8_t>(program % scene_count);
     uint8_t id = synth_program_id(synth);
+    wavetable_select((uint8_t)(id & 15u));
     load_active_bank(synth->bank_index);
     load_active_patch(id);
+    load_macro_values(synth, id);
     synth->sequence_step = 0;
     synth->sequence_bar = 0;
     synth->rhythm_seed ^= 0x9e3779b9u + id;
@@ -2587,12 +2885,23 @@ static void select_program(synth_t *synth, uint8_t bank, uint8_t program) {
         synth->notes[i].midi_note_off_pending = 0u;
     }
     apply_scenes(id);
+    // Wavetable is an oscillator choice, not a separate voice. Each authored
+    // instrument opts OSC1, OSC2, both or neither into the active 16-frame
+    // table while retaining the bass/pad/lead role split.
+    for (uint8_t lane=0u;lane<SYNTH_LANE_COUNT;++lane) {
+        if (((id + lane) & 2u) != 0u)
+            lane_control_change(lane, OSC_1_WAVE, 127u);
+        if (((id + lane * 3u) & 4u) != 0u)
+            lane_control_change(lane, OSC_2_WAVE, 127u);
+    }
     if (!synth->raw_mode) for_each_midi_channel(synth, [synth, id](uint8_t channel) {
         midi_control_change(channel, 123, 0);
-        midi_control_change(channel, 0, synth->bank_index);
-        midi_control_change(channel, 32, 0);
-        midi_program_change(channel, synth->program_index);
-        if (id < 128u) midi_control_change(channel, 23, id);
+        midi_program_change(channel, id);
+        for (uint8_t macro = 0u; macro < VONCK_MACRO_COUNT; ++macro) {
+            const int value = synth->macro_value[macro];
+            midi_control_change(channel, (uint8_t)(20u + macro),
+                (uint8_t)(value < 0 ? 0 : value > 127 ? 127 : value));
+        }
     });
 }
 
@@ -2780,26 +3089,32 @@ static void process_sensor_state(synth_t *synth, const sensor_stats_t *stats,
                           synth->sensor_transient * 0.08f;
     float modulation_source = synth->sensor_expression * 0.76f +
                               synth->sensor_transient * 0.24f;
-    uint8_t breath = clamp_u7(static_cast<int>(
-        breath_source * static_cast<float>(route.breath_max)));
+    int breath_value;
+#if defined(PICO_RP2350)
+    // The standalone Vonck Waves hardware has no plant sensor. Some imported
+    // source voices use PRA32's breath-to-amplitude modes, where controller
+    // zero is a hard mute. Keep those voices audible at rest and let the
+    // simulated sensor animate the remaining range.
+    constexpr int breath_floor = 72;
+    const int breath_ceiling =
+        route.breath_max > breath_floor ? route.breath_max : breath_floor;
+    breath_value = breath_floor + static_cast<int>(
+        breath_source * static_cast<float>(breath_ceiling - breath_floor));
+#else
+    breath_value = static_cast<int>(
+        breath_source * static_cast<float>(route.breath_max));
+#endif
+    uint8_t breath = clamp_u7(breath_value);
     uint8_t modulation = clamp_u7(static_cast<int>(
         modulation_source * static_cast<float>(route.modulation_max)));
     all_engines_control_change(BTH_CONTROLLER, breath);
     all_engines_control_change(MODULATION, modulation);
 
-    const uint8_t decay_motion = patch_behavior_storage(
-        active_patch, PATCH_AMP_DECAY_MOTION);
-    const uint8_t sustain_motion = patch_behavior_storage(
-        active_patch, PATCH_AMP_SUSTAIN_MOTION);
-    const uint8_t release_motion = patch_behavior_storage(
-        active_patch, PATCH_AMP_RELEASE_MOTION);
-    if (decay_motion != 0u || sustain_motion != 0u || release_motion != 0u) {
-        const float release_source = synth->sensor_proximity * 0.65f +
-            clampf(static_cast<float>(stats->delta_us) / 60000.0f,
-                   0.0f, 1.0f) * 0.35f;
-        set_live_amp_envelope(synth->sensor_expression,
-                              synth->sensor_proximity, release_source);
-    }
+    const float release_source = synth->sensor_proximity * 0.65f +
+        clampf(static_cast<float>(stats->delta_us) / 60000.0f,
+               0.0f, 1.0f) * 0.35f;
+    set_live_amp_envelope(synth, synth->sensor_expression,
+                          synth->sensor_proximity, release_source);
     float base_bend_span = scene.pitch_bend_range >= 24u ? 4095.0f : 1536.0f;
     int bend_span = static_cast<int>(base_bend_span * route.bend_scale);
     int bend_value = 8192 + static_cast<int>(
@@ -2842,7 +3157,8 @@ static void process_sensor_state(synth_t *synth, const sensor_stats_t *stats,
                 mode, static_cast<uint8_t>(lane));
         }
         int density = static_cast<int>(synth->sensitivity_index) / 2 +
-                      route.density_offset;
+                      route.density_offset +
+                      (static_cast<int>(synth->macro_effective[1]) - 64) / 24;
         const int lane_density[3] = {
             density + active_patch.density_bias,
             density + active_patch.density_bias_pad,
@@ -2887,8 +3203,10 @@ static void process_sensor_state(synth_t *synth, const sensor_stats_t *stats,
         active_speech.enabled != 0u && !sam_voice_active()) {
         float sensor = synth->sensor_proximity * 0.45f +
             synth->sensor_expression * 0.35f + synth->sensor_transient * 0.20f;
-        int chance = active_speech.density + static_cast<int>(
-            sensor * active_speech.sensor_influence);
+        int chance = active_speech.density +
+            (static_cast<int>(synth->macro_effective[3]) - 64) / 3 +
+            static_cast<int>(sensor * active_speech.sensor_influence);
+        if (chance < 0) chance = 0;
         if (chance > 127) chance = 127;
         uint32_t voice_random = random_u32(synth);
         if ((voice_random & 127u) < static_cast<uint32_t>(chance)) {
@@ -2965,22 +3283,45 @@ static void process_sensor_state(synth_t *synth, const sensor_stats_t *stats,
         animated_motion * route.resonance_range));
     for (uint8_t lane = 0u; lane < SYNTH_LANE_COUNT; ++lane) {
         const scene_t lane_scene = make_lane_scene(mode, lane);
+        const int macro_character =
+            static_cast<int>(synth->macro_effective[0]) - 64;
+        const int macro_space =
+            static_cast<int>(synth->macro_effective[2]) - 64;
+        const int macro_detail =
+            static_cast<int>(synth->macro_effective[3]) - 64;
+        const int lane_sign = ((mode + lane) & 1u) != 0u ? 1 : -1;
         float motion_scale = static_cast<float>(
             active_bank.lane_motion_percent[lane]) / 100.0f;
         lane_control_change(lane, FILTER_CUTOFF, clamp_u7(
             lane_scene.cutoff + static_cast<int>(
-                sustained_motion * route.cutoff_range * motion_scale)));
+                sustained_motion * route.cutoff_range * motion_scale) +
+                macro_character / 2 + lane_sign * macro_detail / 5));
         lane_control_change(lane, FILTER_RESO, clamp_u7(
             lane_scene.resonance + static_cast<int>(
-                animated_motion * route.resonance_range * motion_scale)));
+                animated_motion * route.resonance_range * motion_scale) +
+                macro_detail / 3));
         lane_control_change(lane, OSC_1_MORPH, clamp_u7(
             lane_scene.osc1_morph + static_cast<int>(
                 (animated_motion - 0.5f) * route.morph_range *
-                motion_scale)));
+                motion_scale) + lane_sign * macro_character / 2));
         lane_control_change(lane, LFO_RATE, clamp_u7(
             lane_scene.lfo_rate + static_cast<int>(
-                animated_motion * route.lfo_rate_range * motion_scale)));
+                animated_motion * route.lfo_rate_range * motion_scale) +
+                macro_space / 4));
     }
+    const scene_t &effects_base=active_patch.lane[middle_lane];
+    middle_engine.control_change(CHORUS_MIX,clamp_u7(
+        effects_base.chorus_mix+
+        (static_cast<int>(synth->macro_effective[2])-64)/2));
+    middle_engine.control_change(CHORUS_DEPTH,clamp_u7(
+        effects_base.chorus_depth+
+        (static_cast<int>(synth->macro_effective[3])-64)/3));
+    middle_engine.control_change(DELAY_FEEDBACK,clamp_u7(
+        effects_base.delay_feedback+
+        (static_cast<int>(synth->macro_effective[2])-64)/3));
+    middle_engine.control_change(DELAY_TIME,clamp_u7(
+        effects_base.delay_time+
+        (static_cast<int>(synth->macro_effective[1])-64)/4));
 
     const unsigned degrees[3] = {
         static_cast<unsigned>((bar + step / 4u) % 4u),
@@ -3002,7 +3343,9 @@ static void process_sensor_state(synth_t *synth, const sensor_stats_t *stats,
         synth->sensor_proximity * 0.18f + synth->sensor_transient * 0.26f +
         spread * 0.12f +
         static_cast<float>(synth->sensitivity_index) * 0.025f;
-    ratchet_drive = clampf(ratchet_drive * route.ratchet_scale, 0.0f, 1.0f);
+    ratchet_drive = clampf(ratchet_drive * route.ratchet_scale +
+        (static_cast<float>(synth->macro_effective[3]) - 64.0f) / 220.0f,
+        0.0f, 1.0f);
     uint32_t random = random_u32(synth);
     for (unsigned lane = 0; lane < 3u; ++lane) {
         if (!lane_hit[lane]) continue;
@@ -3012,8 +3355,8 @@ static void process_sensor_state(synth_t *synth, const sensor_stats_t *stats,
         low_articulation_t articulation = {0, 1.0f, 1.0f};
         if (lane == bass_lane) {
             articulation = prepare_low_articulation(
-                mode, phrase_tick, random_u32(synth), synth->sensor_expression,
-                synth->sensor_proximity, spread);
+                synth, mode, phrase_tick, random_u32(synth),
+                synth->sensor_expression, synth->sensor_proximity, spread);
             note_value += articulation.note_offset;
         }
         note_value = constrain_note_to_chord(
@@ -3075,17 +3418,43 @@ static void process_sensor_state(synth_t *synth, const sensor_stats_t *stats,
     });
 }
 
+static void update_vonck_macros(synth_t *synth) {
+    // Each instrument has authored, low-rate macro movement. The front-panel
+    // value remains the bias; motion and sensor state move around it.
+    const uint8_t instrument = synth_program_id(synth);
+    for (uint8_t macro = 0u; macro < VONCK_MACRO_COUNT; ++macro) {
+        synth->macro_phase[macro] = (uint8_t)(synth->macro_phase[macro] +
+            1u + ((instrument + macro * 5u) % 3u));
+        int triangle = synth->macro_phase[macro] < 128u
+            ? (int)synth->macro_phase[macro] - 64
+            : 191 - (int)synth->macro_phase[macro];
+        int amount = 2 + (int)((instrument * 3u + macro * 7u) % 9u);
+        int sensor_motion = (int)((synth->sensor_expression - 0.5f) *
+            (float)(4u + ((instrument + macro) % 13u)));
+        int effective = (int)synth->macro_value[macro] +
+                        triangle * amount / 64 + sensor_motion;
+        if (effective < -127) effective = -127;
+        if (effective > 255) effective = 255;
+        synth->macro_effective[macro] = effective < 0
+            ? static_cast<int16_t>(effective)
+            : static_cast<int16_t>(vonck_macro_curve(
+                  instrument, macro, static_cast<uint8_t>(effective)));
+    }
+}
+
 void synth_sensor_window(synth_t *synth, const sensor_stats_t *stats) {
+    update_vonck_macros(synth);
     process_sensor_state(synth, stats, true);
     synth->sensor_next_hold_frame = synth->transport_frame +
         (SYNTH_SAMPLE_RATE / 50u);
 }
 
 void synth_sensor_tick(synth_t *synth, bool input_active) {
-    if (synth->sensor_stats_valid == 0u || synth->raw_mode) return;
     uint32_t now = synth->transport_frame;
     if (static_cast<int32_t>(now - synth->sensor_next_hold_frame) < 0) return;
     synth->sensor_next_hold_frame = now + (SYNTH_SAMPLE_RATE / 50u);
+    update_vonck_macros(synth);
+    if (synth->sensor_stats_valid == 0u || synth->raw_mode) return;
 
     if (!input_active) {
         // Individual edges distinguish a slow plant from an open circuit. A
@@ -3200,7 +3569,7 @@ void __not_in_flash_func(synth_render)(synth_t *synth,
 }
 
 bool synth_editor_select(synth_t *synth, uint16_t patch_id) {
-    if (patch_id >= scene_count * bank_count) return false;
+    if (patch_id >= VONCK_INSTRUMENT_COUNT) return false;
     select_program(synth, static_cast<uint8_t>(patch_id / scene_count),
                    static_cast<uint8_t>(patch_id % scene_count));
     return true;
@@ -3408,11 +3777,29 @@ bool synth_editor_get(const synth_t *synth, uint8_t scope, uint16_t target,
         *value = static_cast<uint16_t>(clampf(reading, 0.0f, 1.0f) * 1000.0f);
         return true;
     }
+    if (scope == SYNTH_EDITOR_SCOPE_MACRO) {
+        if (parameter >= VONCK_MACRO_COUNT ||
+            target != synth_program_id(synth)) return false;
+        const int macro = synth->macro_value[parameter];
+        *value = static_cast<uint16_t>(
+            macro < 0 ? 0x4000 + macro : macro);
+        return true;
+    }
     return false;
 }
 
 bool synth_editor_set(synth_t *synth, uint8_t scope, uint16_t target,
                       uint8_t lane, uint8_t parameter, uint16_t value) {
+    if (scope == SYNTH_EDITOR_SCOPE_MACRO) {
+        const int macro = (value & 0x2000u) != 0u
+            ? static_cast<int>(value) - 0x4000
+            : static_cast<int>(value);
+        if (target != synth_program_id(synth) ||
+            parameter >= VONCK_MACRO_COUNT ||
+            macro < -127 || macro > 255) return false;
+        synth_set_macro(synth, parameter, static_cast<int16_t>(macro));
+        return true;
+    }
     if (scope == SYNTH_EDITOR_SCOPE_PATCH) {
         if (target >= scene_count * bank_count) return false;
         if (target != active_patch_id && !synth_editor_select(synth, target)) {
@@ -3737,8 +4124,19 @@ bool synth_editor_commit(const synth_t *synth, uint8_t scope, uint16_t target) {
             ok = save_speech_override(static_cast<uint8_t>(target),
                                       active_speech);
         }
+        if (ok) {
+            ok = preset_store_save(preset_store_vonck_macro_key(
+                (uint8_t)target), synth->macro_value,
+                sizeof(synth->macro_value));
+        }
         if (ok) active_patch_dirty = false;
         return ok;
+    }
+    if (scope == SYNTH_EDITOR_SCOPE_MACRO &&
+        target == synth_program_id(synth)) {
+        return preset_store_save(preset_store_vonck_macro_key((uint8_t)target),
+                                 synth->macro_value,
+                                 sizeof(synth->macro_value));
     }
     if (scope == SYNTH_EDITOR_SCOPE_BANK && target == active_bank_id) {
         bool ok = preset_store_save(
@@ -3760,6 +4158,7 @@ bool synth_editor_commit(const synth_t *synth, uint8_t scope, uint16_t target) {
 bool synth_editor_revert(synth_t *synth, uint8_t scope, uint16_t target) {
     if (scope == SYNTH_EDITOR_SCOPE_PATCH && target == active_patch_id) {
         load_active_patch(static_cast<uint8_t>(target));
+        load_macro_values(synth, static_cast<uint8_t>(target));
         apply_scenes(static_cast<uint8_t>(target));
         return true;
     }
@@ -3789,6 +4188,8 @@ bool synth_editor_restore(synth_t *synth, uint8_t scope, uint16_t target) {
             preset_store_speech_extension_key(target, 0u)) && ok;
         ok = preset_store_erase(
             preset_store_speech_extension_key(target, 1u)) && ok;
+        ok = preset_store_erase(preset_store_vonck_macro_key(
+            (uint8_t)target)) && ok;
         return ok && synth_editor_revert(synth, scope, target);
     } else if (scope == SYNTH_EDITOR_SCOPE_BANK &&
                target < PRESET_STORE_BANK_COUNT) {
@@ -3802,6 +4203,16 @@ bool synth_editor_restore(synth_t *synth, uint8_t scope, uint16_t target) {
 }
 
 void synth_service(synth_t *synth) {
+    if (startup_call_pending &&
+        static_cast<int32_t>(synth->transport_frame-startup_call_frame)>=0 &&
+        !sam_voice_active()) {
+        const sam_voice_character_t alien_call = {
+            1u, 22u, 104u, 62u, 210u, 156u,
+        };
+        if (sam_voice_request("We come in waves.", &alien_call)) {
+            startup_call_pending = false;
+        }
+    }
     if (synth->chord_capture_pending != 0u &&
         static_cast<int32_t>(synth->transport_frame -
                              synth->chord_capture_deadline) >= 0) {

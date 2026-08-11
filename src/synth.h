@@ -23,6 +23,7 @@
 #define SYNTH_EDITOR_SCOPE_SENSOR 3u
 #define SYNTH_EDITOR_SCOPE_FACTORY_PATCH 4u
 #define SYNTH_EDITOR_SCOPE_FACTORY_BANK 5u
+#define SYNTH_EDITOR_SCOPE_MACRO 6u
 #define SYNTH_EDITOR_SCENE_PARAMETER_COUNT 47u
 #define SYNTH_EDITOR_PATCH_SHARED_COUNT 113u
 #define SYNTH_EDITOR_BANK_PARAMETER_COUNT 19u
@@ -70,6 +71,9 @@ typedef struct synth {
     uint8_t root_note;
     uint8_t program_index;
     uint8_t bank_index;
+    int16_t macro_value[4];
+    int16_t macro_effective[4];
+    uint8_t macro_phase[4];
     uint8_t pitch_bend_enabled;
     uint8_t midi_multichannel;
     uint8_t raw_mode;
@@ -129,6 +133,16 @@ void synth_set_duration_step(synth_t *synth, int direction);
 void synth_set_root_step(synth_t *synth, int direction);
 void synth_set_program_step(synth_t *synth, int direction);
 void synth_set_bank_step(synth_t *synth, int direction);
+void synth_set_instrument(synth_t *synth, uint8_t instrument);
+void synth_set_instrument_step(synth_t *synth, int direction);
+void synth_set_macro(synth_t *synth, uint8_t macro, int16_t value);
+void synth_set_macro_step(synth_t *synth, uint8_t macro, int direction);
+int16_t synth_macro(const synth_t *synth, uint8_t macro);
+int16_t synth_macro_effective(const synth_t *synth, uint8_t macro);
+const char *synth_instrument_name(const synth_t *synth);
+const char *synth_macro_name(const synth_t *synth, uint8_t macro);
+const char *synth_macro_low_label(const synth_t *synth, uint8_t macro);
+const char *synth_macro_high_label(const synth_t *synth, uint8_t macro);
 void synth_next_mode(synth_t *synth);
 void synth_next_bank(synth_t *synth);
 void synth_toggle_pitch_bend(synth_t *synth);

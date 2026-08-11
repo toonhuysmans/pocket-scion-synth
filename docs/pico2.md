@@ -20,10 +20,14 @@ mode provides their alternate functions. The fifth Pocket SCION button input is
 left on unused GP28 and is not expected to respond.
 
 There is no plant sensor in this setup. The RP2350 build synthesizes a
-continuously active, gently sweeping ten-interval sensor window every 20 ms.
-This keeps the generative sequence, pressure-dependent timbre, MIDI CC output,
-SAM phrase triggering, and editor sensor monitor alive until a real sensor is
-added. The RP2040 target retains the physical GPIO0 sensor path.
+continuously active sensor window every 20 ms. Pressure and texture follow
+independent bounded random targets, three slow cycles use non-matching periods,
+and occasional signed pressure gestures decay naturally. Within-window
+irregularity also moves independently. This avoids the former 1.28-second
+triangle loop while keeping the generative sequence, pressure-dependent
+timbre, MIDI CC output, SAM phrase triggering, and editor sensor monitor alive
+until a real sensor is added. The RP2040 target retains the physical GPIO0
+sensor path.
 
 ## Build
 

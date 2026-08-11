@@ -13,7 +13,7 @@ endif()
 
 include(${PICO_SDK_PATH}/external/pico_sdk_import.cmake)
 
-project(pocket_scion_synth C CXX ASM)
+project(vonck_waves_synthesizer C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
@@ -35,6 +35,8 @@ add_executable(pocket_scion_synth
     src/status_rgb.c
     src/synth.cpp
     src/usb_descriptors.c
+    src/vonck.c
+    src/wavetable.c
     vendor/sam/debug.c
     vendor/sam/reciter.c
     vendor/sam/render.c
@@ -42,16 +44,16 @@ add_executable(pocket_scion_synth
 )
 
 if(PICO_PLATFORM MATCHES "^rp2350")
-    pico_set_program_name(pocket_scion_synth "Pocket SCION Pico 2")
-    pico_set_program_description(pocket_scion_synth "RP2350 three-lane PRA32-U synthesizer with generative SAM voice")
+    pico_set_program_name(pocket_scion_synth "Vonck Waves Synthesizer")
+    pico_set_program_description(pocket_scion_synth "Exploratory RP2350 three-lane macro instrument with wavetable and SAM voice")
     set_target_properties(pocket_scion_synth PROPERTIES
-        OUTPUT_NAME pocket_scion_synth_pico2
+        OUTPUT_NAME vonck_waves_synthesizer
     )
 else()
     pico_set_program_name(pocket_scion_synth "Pocket SCION PRA32-U")
     pico_set_program_description(pocket_scion_synth "Three-lane PRA32-U synthesizer with generative SAM voice")
 endif()
-pico_set_program_version(pocket_scion_synth "2.7.0")
+pico_set_program_version(pocket_scion_synth "1.0.0")
 pico_set_program_url(pocket_scion_synth "https://github.com/toonhuysmans/pocket-scion-synth")
 
 pico_generate_pio_header(pocket_scion_synth

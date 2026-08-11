@@ -13,12 +13,20 @@ static uint16_t selected_patch;
 static uint16_t set_value;
 static uint16_t phrase_target;
 static char phrase_value[48] = "HELLO PLANT";
+static uint8_t wavetable_slot;
+static uint16_t wavetable_offset;
 
 uint32_t preset_store_flash_size(void) { return 2u * 1024u * 1024u; }
 bool sensor_has_recent_activity(void) { return true; }
 uint32_t sensor_dropped_edges(void) { return 3u; }
 uint32_t sensor_rejected_edges(void) { return 4u; }
 uint16_t sensor_activity_age_ms(void) { return 5u; }
+bool wavetable_upload_begin(uint8_t slot) { wavetable_slot = slot; return slot < 16u; }
+bool wavetable_upload_chunk(uint8_t frame, uint16_t offset,
+                            const uint8_t *samples, uint8_t count) {
+    (void)frame; (void)samples; wavetable_offset = offset; return count != 0u;
+}
+bool wavetable_upload_end(void) { return true; }
 
 bool midi_usb_send_sysex(const uint8_t *bytes, uint16_t length) {
     assert(length <= sizeof(response));
@@ -34,7 +42,7 @@ void midi_set_sysex_byte_handler(void (*handler)(uint8_t byte)) {
 bool synth_editor_select(synth_t *synth, uint16_t patch_id) {
     (void)synth;
     selected_patch = patch_id;
-    return patch_id < 256u;
+    return patch_id < 32u;
 }
 
 bool synth_editor_get(const synth_t *synth, uint8_t scope, uint16_t target,
@@ -89,7 +97,7 @@ static uint8_t checksum(const uint8_t *bytes, unsigned length) {
 
 static void send_request(uint8_t command, uint8_t request,
                          const uint8_t *payload, uint8_t payload_length) {
-    uint8_t message[64] = {0xf0u, 0x7du, 0x50u, 0x53u, 1u, command, request};
+    uint8_t message[64] = {0xf0u, 0x7du, 0x56u, 0x57u, 1u, command, request};
     memcpy(&message[7], payload, payload_length);
     unsigned length = 7u + payload_length;
     message[length] = checksum(&message[1], length - 1u);
@@ -102,8 +110,8 @@ static void send_request(uint8_t command, uint8_t request,
 static void assert_response(uint8_t command, uint8_t request) {
     assert(response_length >= 9u);
     assert(response[0] == 0xf0u && response[response_length - 1u] == 0xf7u);
-    assert(response[1] == 0x7du && response[2] == 0x50u &&
-           response[3] == 0x53u && response[4] == 1u);
+    assert(response[1] == 0x7du && response[2] == 0x56u &&
+           response[3] == 0x57u && response[4] == 1u);
     assert(response[5] == command && response[6] == request);
     assert(checksum(&response[1], response_length - 2u) == 0u);
 }
@@ -115,21 +123,16 @@ int main(void) {
 
     send_request(0x01u, 7u, NULL, 0u);
     assert_response(0x41u, 7u);
-    assert(response[10] == 0u && response[11] == 2u);  // 256 patches.
-    assert(response[12] == 16u);
+    assert(response[10] == 32u && response[11] == 0u);
+    assert(response[12] == 1u);
     assert(response[13] == SYNTH_EDITOR_SCENE_PARAMETER_COUNT);
     assert(response[14] == SYNTH_EDITOR_PATCH_SHARED_COUNT);
     assert(response[18] == SYNTH_EDITOR_SPEECH_PARAMETER_COUNT);
 
-    const uint8_t select[] = {42u};
+    const uint8_t select[] = {22u};
     send_request(0x02u, 8u, select, sizeof(select));
     assert_response(0x40u, 8u);
-    assert(selected_patch == 42u);
-
-    const uint8_t select_extended[] = {72u, 1u};  // Patch 200.
-    send_request(0x02u, 11u, select_extended, sizeof(select_extended));
-    assert_response(0x40u, 11u);
-    assert(selected_patch == 200u);
+    assert(selected_patch == 22u);
 
     const uint8_t set[] = {0u, 42u, 2u, 23u, 112u, 1u};
     send_request(0x04u, 9u, set, sizeof(set));
@@ -166,7 +169,16 @@ int main(void) {
     assert_response(0x40u, 13u);
     assert(strcmp(phrase_value, "GROW") == 0);
 
-    uint8_t corrupt[] = {0xf0u, 0x7du, 0x50u, 0x53u, 1u, 1u, 10u, 1u, 0xf7u};
+    const uint8_t wt_begin[] = {3u};
+    send_request(0x0bu, 15u, wt_begin, sizeof(wt_begin));
+    assert_response(0x40u, 15u);
+    assert(wavetable_slot == 3u);
+    const uint8_t wt_data[] = {2u, 72u, 1u, 64u, 80u};
+    send_request(0x0cu, 16u, wt_data, sizeof(wt_data));
+    assert_response(0x40u, 16u);
+    assert(wavetable_offset == 200u);
+
+    uint8_t corrupt[] = {0xf0u, 0x7du, 0x56u, 0x57u, 1u, 1u, 10u, 1u, 0xf7u};
     response_length = 0u;
     for (unsigned index = 0u; index < sizeof(corrupt); ++index) {
         receive_handler(corrupt[index]);

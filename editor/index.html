@@ -4,23 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#151914" />
-    <meta name="description" content="Edit and save patches for the alternative Pocket SCION synthesis firmware over USB MIDI." />
+    <meta name="description" content="Explore and design Vonck Waves instruments over USB MIDI." />
     <style>
       html { color-scheme: dark; background: #0c0f0c; }
       body { margin: 0; background: #0c0f0c; visibility: hidden; }
     </style>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" />
-    <title>Alternative Synth Firmware Editor — Pocket SCION</title>
+    <title>Vonck Waves Synthesizer</title>
   </head>
   <body>
     <header>
       <div>
-        <p class="eyebrow">Pocket SCION</p>
-        <h1>Alternative Synth Firmware Editor</h1>
+        <p class="eyebrow">Macro-driven generative instrument</p>
+        <h1>Vonck Waves Synthesizer</h1>
       </div>
       <div class="connection">
-        <a class="version-link" href="./versions/index.html">Editor versions</a>
+        <a class="version-link" href="../versions/index.html">Editor versions</a>
         <span id="connection-light"></span>
         <span id="connection-label">Not connected</span>
         <button id="connect">Connect USB MIDI</button>
@@ -28,13 +28,13 @@
     </header>
     <main>
       <section class="toolbar panel">
-        <label>Bank <select id="bank"></select></label>
-        <label>Patch <select id="patch"></select></label>
+        <label class="legacy-bank">Designer layer <select id="bank"></select></label>
+        <label>Instrument <select id="patch"></select></label>
         <button id="reload" disabled>Reload</button>
         <span id="dirty" aria-live="polite"></span>
         <span class="spacer"></span>
-        <button id="save-patch" disabled>Save patch</button>
-        <button id="save-bank" disabled>Save bank settings</button>
+        <button id="save-patch" disabled>Save instrument</button>
+        <button id="save-bank" disabled>Save designer settings</button>
         <button id="save-globals" disabled>Save globals</button>
       </section>
       <nav id="tabs" aria-label="Editor sections"></nav>

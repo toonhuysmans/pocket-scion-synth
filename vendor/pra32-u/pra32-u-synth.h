@@ -314,6 +314,10 @@ public:
     m_lfo_osc_amt = 64;
   }
 
+  INLINE void set_custom_wave_frames(const int16_t* frames) {
+    m_osc.set_custom_wave_frames(frames);
+  }
+
   INLINE void initialize() {
     std::memcpy(m_program_table[OSC_1_WAVE     ], g_preset_table_OSC_1_WAVE     , sizeof(m_program_table[0]));
     std::memcpy(m_program_table[OSC_1_SHAPE    ], g_preset_table_OSC_1_SHAPE    , sizeof(m_program_table[0]));

@@ -6,11 +6,12 @@
 
 #include "midi_uart.h"
 #include "preset_store.h"
+#include "wavetable.h"
 
 #define PROTOCOL_VERSION 1u
 #define MANUFACTURER_DEVELOPMENT 0x7du
-#define PRODUCT_0 0x50u
-#define PRODUCT_1 0x53u
+#define PRODUCT_0 0x56u
+#define PRODUCT_1 0x57u
 #define RX_CAPACITY 64u
 
 enum {
@@ -24,6 +25,9 @@ enum {
     COMMAND_SENSOR_SNAPSHOT = 0x08,
     COMMAND_GET_PHRASE = 0x09,
     COMMAND_SET_PHRASE = 0x0a,
+    COMMAND_WAVETABLE_BEGIN = 0x0b,
+    COMMAND_WAVETABLE_DATA = 0x0c,
+    COMMAND_WAVETABLE_END = 0x0d,
     RESPONSE_ACK = 0x40,
     RESPONSE_CAPABILITIES = 0x41,
     RESPONSE_VALUE = 0x42,
@@ -95,10 +99,9 @@ static void process_message(void) {
 
     if (command == COMMAND_HELLO && payload_length == 0u) {
         const uint8_t capabilities[] = {
-            2u, 7u, 0u,
-            (uint8_t)(PRESET_STORE_PATCH_COUNT & 0x7fu),
-            (uint8_t)((PRESET_STORE_PATCH_COUNT >> 7u) & 0x7fu),
-            PRESET_STORE_BANK_COUNT,
+            1u, 0u, 0u,
+            32u, 0u,
+            1u,
             SYNTH_EDITOR_SCENE_PARAMETER_COUNT,
             SYNTH_EDITOR_PATCH_SHARED_COUNT,
             SYNTH_EDITOR_BANK_PARAMETER_COUNT,
@@ -241,6 +244,15 @@ static void process_message(void) {
         send_response(RESPONSE_SENSOR_SNAPSHOT, request, response,
                       sizeof(response));
         return;
+    } else if(command==COMMAND_WAVETABLE_BEGIN&&payload_length==1u){
+        ok=wavetable_upload_begin(payload[0]);
+    } else if(command==COMMAND_WAVETABLE_DATA&&payload_length>=4u){
+        const uint16_t offset=(uint16_t)(payload[1]|
+            ((uint16_t)payload[2]<<7u));
+        ok=wavetable_upload_chunk(payload[0],offset,&payload[3],
+                                  (uint8_t)(payload_length-3u));
+    } else if(command==COMMAND_WAVETABLE_END&&payload_length==0u){
+        ok=wavetable_upload_end();
     } else {
         send_nack(request, command, 1u);
         return;

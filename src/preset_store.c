@@ -6,8 +6,8 @@
 #include "pico/flash.h"
 #include "pico/platform.h"
 
-#define STORE_MAGIC 0x5343494fu
-#define STORE_VERSION 2u
+#define STORE_MAGIC 0x564f4e43u
+#define STORE_VERSION 3u
 #define STORE_KEY_COUNT PRESET_STORE_KEY_COUNT
 // 576 KiB provides 1152 journal pages per half. Its upper half contains the
 // former final-256-KiB store region, so existing records remain discoverable

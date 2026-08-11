@@ -1,11 +1,12 @@
-export const Scope = { Patch: 0, Bank: 1, Global: 2, Sensor: 3 } as const;
+export const Scope = { Patch: 0, Bank: 1, Global: 2, Sensor: 3, Macro: 6 } as const;
 export const Command = {
   Hello: 0x01, Select: 0x02, Get: 0x03, Set: 0x04,
   Commit: 0x05, Revert: 0x06, Restore: 0x07, SensorSnapshot: 0x08,
   GetPhrase: 0x09, SetPhrase: 0x0a,
+  WavetableBegin: 0x0b, WavetableData: 0x0c, WavetableEnd: 0x0d,
 } as const;
 const Response = { Ack: 0x40, Capabilities: 0x41, Value: 0x42, SensorSnapshot: 0x43, Phrase: 0x44, Nack: 0x7f };
-const SIGNATURE = [0x7d, 0x50, 0x53, 0x01];
+const SIGNATURE = [0x7d, 0x56, 0x57, 0x01];
 
 interface MidiMessageEventLike { data: Uint8Array }
 interface MidiPortLike { name?: string | null; state?: string; connection?: string; open(): Promise<unknown> }
@@ -100,7 +101,7 @@ export class PocketScionConnection extends EventTarget {
       [...ports.values()].filter(port => port.state !== "disconnected");
     const inputs = connected(this.access.inputs);
     const outputs = connected(this.access.outputs);
-    const matches = (port: MidiPortLike) => /pocket\s*scion|pra32/i.test(port.name ?? "");
+    const matches = (port: MidiPortLike) => /vonck\s*waves|pocket\s*scion|pra32/i.test(port.name ?? "");
     this.input = inputs.find(matches) ?? (inputs.length === 1 ? inputs[0] : undefined);
     this.output = outputs.find(matches) ?? (outputs.length === 1 ? outputs[0] : undefined);
     if (!this.input || !this.output) {
@@ -185,7 +186,7 @@ export class PocketScionConnection extends EventTarget {
   }
 
   private sendRequest(command: number, payload: number[], timeout: number): Promise<number[]> {
-    if (!this.output) return Promise.reject(new Error("Pocket SCION is not connected."));
+    if (!this.output) return Promise.reject(new Error("Vonck Waves is not connected."));
     const request = this.requestId = (this.requestId + 1) & 0x7f;
     const message = encodeMessage(command, request, payload);
     return new Promise((resolve, reject) => {
@@ -209,9 +210,11 @@ export class PocketScionConnection extends EventTarget {
       return;
     }
     const program = decodeProgramChange(data);
-    if (program !== undefined && this.haveBankSelection) {
+    if (program !== undefined) {
       this.dispatchEvent(new CustomEvent<number>("patchchange", {
-        detail: this.selectedBank * 16 + (program & 15),
+        detail: this.haveBankSelection
+          ? this.selectedBank * 16 + (program & 15)
+          : program,
       }));
       return;
     }
